@@ -40,9 +40,11 @@ local function component(parent, kind, categoryID, dynamicID)
 end
 
 local function factory(kind)
-    return { new = function(parent, categoryID, dynamicID)
-        return component(parent, kind, categoryID, dynamicID)
-    end }
+    return {
+        new = function(parent, categoryID, dynamicID)
+            return component(parent, kind, categoryID, dynamicID)
+        end,
+    }
 end
 
 ui = {
@@ -59,6 +61,9 @@ package.loaded["src/core/sprites"] = { ITEM_SLOT_BACKGROUND = 10 }
 package.loaded["src/core/wheel"] = { bind = function() end }
 package.loaded["src/tooltip"] = {
     attach = function() return nil end,
+    own = function() end,
+    releaseOwner = function() end,
+    destroyOwned = function() end,
 }
 package.loaded["src/item_slot"] = nil
 local ItemSlot = require("src/item_slot")

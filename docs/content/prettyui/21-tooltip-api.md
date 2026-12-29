@@ -7,7 +7,7 @@ weight: 21
 
 ## Mouseover tooltips {#tooltip-api}
 
-Tooltip-enabled PrettyUI controllers accept a string or options table through their `tooltip` option and expose `SetTooltip(value)` for later changes. Tooltips are built on demand and cleaned up when hidden.
+Tooltip-enabled PrettyUI controllers accept a string or options table through their `tooltip` option and expose `SetTooltip(value)` for later changes. Mouseover tooltips appear immediately in 11-point Museo Sans, including on dock tabs. They are built on demand and cleaned up when hidden.
 
 ```lua
 local button = prettyui.SpriteButton.new(
@@ -41,6 +41,12 @@ attachment:SetText("Updated information")
 
 `tooltip = options`
 : Customizes text, maximum width, dimensions, position, or overlay parent.
+
+`placement`, `placementFallback`
+: **placement** prefers `"above"`, `"below"`, `"left"`, or `"right"` (the default).
+  Set **placementFallback = false** to keep that side instead of trying another
+  when space is limited. The result still stays within the overlay parent unless
+  **constrainToParent = false**.
 
 Overlay
 : Inherits the owning window's top-level coordinate space, so tooltips render above windows without scroll viewport clipping.

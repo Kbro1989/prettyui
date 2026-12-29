@@ -27,11 +27,12 @@ local function component(parent, kind, categoryID, dynamicID)
     end
     function result:SetX(x) self.x = x end
     function result:SetY(y) self.y = y end
-    function result:Subscribe(hook, callback)
-        self.subscriptions[hook] = callback
+    function result:Subscribe(hook, name, callback)
+        self.subscriptions[hook] = self.subscriptions[hook] or {}
+        self.subscriptions[hook][name] = callback
     end
-    function result:Unsubscribe(hook)
-        self.subscriptions[hook] = nil
+    function result:Unsubscribe(hook, name)
+        if self.subscriptions[hook] then self.subscriptions[hook][name] = nil end
     end
     function result:MoveToFront() self.movedToFront = true end
     setmetatable(result, {
@@ -63,19 +64,31 @@ local function canvas(parent, categoryID, dynamicID)
     end
     function result:AddRectangle(x, y, width, height, colour)
         table.insert(self.rectangles, {
-            x = x, y = y, width = width, height = height, colour = colour,
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            colour = colour,
         })
     end
     function result:AddGradientH(x, y, width, height, startColour, endColour)
         self.horizontalGradient = {
-            x = x, y = y, width = width, height = height,
-            startColour = startColour, endColour = endColour,
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            startColour = startColour,
+            endColour = endColour,
         }
     end
     function result:AddGradientV(x, y, width, height, startColour, endColour)
         table.insert(self.verticalGradients, {
-            x = x, y = y, width = width, height = height,
-            startColour = startColour, endColour = endColour,
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            startColour = startColour,
+            endColour = endColour,
         })
     end
     return result
@@ -98,29 +111,40 @@ local function simpleButton(parent, options, action)
 end
 
 ui = {
-    Rectangle = { new = function(parent, categoryID, dynamicID)
-        return component(parent, "rectangle", categoryID, dynamicID)
-    end },
+    Rectangle = {
+        new = function(parent, categoryID, dynamicID)
+            return component(parent, "rectangle", categoryID, dynamicID)
+        end,
+    },
     Canvas = { new = canvas },
-    Layer = { new = function(parent, categoryID, dynamicID)
-        return component(parent, "layer", categoryID, dynamicID)
-    end },
-    InputField = { new = function(parent, categoryID, dynamicID)
-        local field = component(parent, "input", categoryID, dynamicID)
-        field.text = {}
-        field.containerSprite = {}
-        function field:Setup(_, _, maxLength) self.maxLength = maxLength end
-        return field
-    end },
-    Margin = { new = function(left, top, right, bottom)
-        return { left = left, top = top, right = right, bottom = bottom }
-    end },
+    Layer = {
+        new = function(parent, categoryID, dynamicID)
+            return component(parent, "layer", categoryID, dynamicID)
+        end,
+    },
+    InputField = {
+        new = function(parent, categoryID, dynamicID)
+            local field = component(parent, "input", categoryID, dynamicID)
+            field.text = {}
+            field.containerSprite = {}
+            function field:Setup(_, _, maxLength) self.maxLength = maxLength end
+            return field
+        end,
+    },
+    Margin = {
+        new = function(left, top, right, bottom)
+            return { left = left, top = top, right = right, bottom = bottom }
+        end,
+    },
     AlignMode = { CENTRE = 1, TOPLEFT = 2 },
     TextContentVisibilityMode = { VISIBLE = 1 },
     InputFieldFilterMode = { NONE = 1 },
     InputFieldKeyHandlingMode = { DEFAULT = 1 },
     InputFieldActionResult = {
-        CONTENT_CHANGE = 1, SUBMIT = 2, SUBMIT_ON_ESCAPE = 3, SUBMIT_ON_FOCUS_LOSS = 4,
+        CONTENT_CHANGE = 1,
+        SUBMIT = 2,
+        SUBMIT_ON_ESCAPE = 3,
+        SUBMIT_ON_FOCUS_LOSS = 4,
     },
     Hook = {
         ONCLICK = 1,
@@ -138,36 +162,25 @@ id = {
     StyleSheet = { INPUT_DEFAULT = 1 },
     Font = { MUSEO_SANS_15PT_REGULAR = 1 },
 }
-config = { Font = { MUSEO_SANS_15PT_REGULAR = {
-    GetStringWidth = function(_, text)
-        local width = 0
-        for character in text:gmatch(".") do
-            width = width + (character == "1" and 5 or 8)
-        end
-        return width
-    end,
-} } }
+config = {
+    Font = {
+        MUSEO_SANS_15PT_REGULAR = {
+            GetStringWidth = function(_, text)
+                local width = 0
+                for character in text:gmatch(".") do
+                    width = width + (character == "1" and 5 or 8)
+                end
+                return width
+            end,
+        },
+    },
+}
 package.loaded["src/core/wheel"] = { bind = function() end }
 
 package.loaded["src/fancy_button"] = {
     getSize = function(_, options) return options.width end,
 }
-local mouseCaptureOrigins = {}
-package.loaded["src/core/mouse"] = {
-    GetPosition = function(component, x, y)
-        if component and x ~= nil and y ~= nil then
-            local origin = mouseCaptureOrigins[component] or component
-            return { x = origin.x + x, y = origin.y + y }
-        end
-        return mousePosition
-    end,
-    BeginCapture = function(component)
-        mouseCaptureOrigins[component] = { x = component.x, y = component.y }
-    end,
-    EndCapture = function(component)
-        mouseCaptureOrigins[component] = nil
-    end,
-}
+Mouse = { GetPosition = function() return mousePosition end }
 package.loaded["src/simple_button"] = {
     new = function(parent, _, action, options) return simpleButton(parent, options, action) end,
 }
@@ -176,6 +189,9 @@ local contexts = {}
 package.loaded["src/tooltip"] = {
     getContext = function(parent) return contexts[parent] end,
     bind = function() end,
+    own = function() end,
+    releaseOwner = function() end,
+    destroyOwned = function() end,
 }
 package.loaded["src/window"] = {
     new = function(parent, options)
@@ -220,18 +236,10 @@ expect(standard:Open(), true, "a standard picker opens")
 expect(standard.alphaCanvas, nil, "the alpha slider is opt-in")
 
 mousePosition = { x = 1000, y = 1000 }
-standard.fieldHit.subscriptions[ui.Hook.ONCLICK](standard.fieldHit, 63, 63)
-expect(
-    standard.fieldMarkerVertical.x,
-    79,
-    "the field marker uses the hook's component-local x coordinate"
-)
-expect(
-    standard.fieldMarkerHorizontal.y,
-    75,
-    "the field marker uses the hook's component-local y coordinate"
-)
-standard.fieldHit.subscriptions[ui.Hook.ONRELEASE](standard.fieldHit, 63, 63)
+standard.fieldHit.subscriptions[ui.Hook.ONCLICK].prettyui_control(standard.fieldHit, 63, 63)
+expect(standard.fieldMarkerVertical.x, 79, "the field marker uses the hook's component-local x coordinate")
+expect(standard.fieldMarkerHorizontal.y, 75, "the field marker uses the hook's component-local y coordinate")
+standard.fieldHit.subscriptions[ui.Hook.ONRELEASE].prettyui_control(standard.fieldHit, 63, 63)
 
 local accepted
 local picker = ColourPicker.new(parent, {
@@ -245,28 +253,20 @@ expect(picker.alphaCanvas.y, 152, "the alpha bar sits below the palette")
 expect(picker.alphaCanvas.width, 128, "the alpha bar matches the palette width")
 expect(picker.alphaCanvas.height, 24, "the alpha bar matches the hue bar thickness")
 expect(#picker.alphaCheckerCanvas.rectangles, 48, "the alpha bar draws a checkerboard")
-expect(
-    picker.alphaCanvas.horizontalGradient.startColour,
-    0x33669900,
-    "the alpha gradient starts transparent"
-)
-expect(
-    picker.alphaCanvas.horizontalGradient.endColour,
-    0x336699FF,
-    "the alpha gradient ends opaque"
-)
+expect(picker.alphaCanvas.horizontalGradient.startColour, 0x33669900, "the alpha gradient starts transparent")
+expect(picker.alphaCanvas.horizontalGradient.endColour, 0x336699FF, "the alpha gradient ends opaque")
 expect(picker.alphaMarker.x, 79, "the alpha marker reflects the initial alpha")
 
 local contentX = picker.pickerWindow.root.x + picker.pickerWindow.content.x
 mousePosition = { x = contentX, y = 0 }
-picker.alphaHit.subscriptions[ui.Hook.ONCLICK](picker.alphaHit, 127, 12)
+picker.alphaHit.subscriptions[ui.Hook.ONCLICK].prettyui_control(picker.alphaHit, 127, 12)
 expect(picker.dragTarget, "alpha", "pressing the alpha bar begins an alpha drag")
 expect(picker.alphaHit.width, 128, "the hit area remains stable on the initial click")
-picker.alphaHit.subscriptions[ui.Hook.ONHOLD](picker.alphaHit, 127, 12)
+picker.alphaHit.subscriptions[ui.Hook.ONHOLD].prettyui_control(picker.alphaHit, 127, 12)
 expect(picker.alphaHit.width, 0, "the drag target expands across the picker")
 expect(picker.pendingColour, 0x336699FF, "the right edge selects full opacity")
 
-picker.alphaHit.subscriptions[ui.Hook.ONRELEASE](picker.alphaHit, 0, 12)
+picker.alphaHit.subscriptions[ui.Hook.ONRELEASE].prettyui_control(picker.alphaHit, 0, 12)
 expect(picker.dragTarget, nil, "releasing the alpha bar ends the drag")
 expect(picker.alphaHit.x, 16, "the alpha hit area returns to the bar")
 expect(picker.alphaHit.width, 128, "the alpha hit area restores its width")
@@ -293,8 +293,7 @@ contexts[nestedContent] = {
 }
 local scrollY = 0
 contexts[nestedContent].position = function(target)
-    return target.xyGlobal.x - contentLayer.xyGlobal.x,
-        target.xyGlobal.y - contentLayer.xyGlobal.y - scrollY
+    return target.xyGlobal.x - contentLayer.xyGlobal.x, target.xyGlobal.y - contentLayer.xyGlobal.y - scrollY
 end
 local nested = ColourPicker.new(nestedContent, { alphaSlider = true })
 nested:Open()
@@ -373,25 +372,35 @@ expect(oversized.pickerWindow.root.y, 0, "oversized popup keeps its title bar re
 
 local optionOwner = component(screen, "picker-option-owner")
 local optedIn = ColourPicker.new(optionOwner, {
-    categoryID = "auto", windowParent = screen,
+    categoryID = "auto",
+    windowParent = screen,
 })
 expect(optedIn:Open(), true, "an opted-in picker still opens its detached window")
 expect(optedIn.pickerWindow.root.parent, screen, "picker popup still uses its physical overlay host")
 expect(optedIn.pickerWindow.root.categoryID, 0, "popup root inherits its static native host")
 local Components = require("src/core/components")
-expect(Components.new(ui.Layer, optedIn.pickerWindow.content).categoryID > 0, true,
-    "detached popup descendants follow the picker's managed policy")
+expect(
+    Components.new(ui.Layer, optedIn.pickerWindow.content).categoryID > 0,
+    true,
+    "detached popup descendants follow the picker's managed policy"
+)
 optedIn:Close()
 expect(optedIn:Open(), true, "an opted-in picker reopens after closing")
-expect(Components.new(ui.Layer, optedIn.pickerWindow.content).categoryID > 0, true,
-    "a reopened popup retains its owner's auto mode")
+expect(
+    Components.new(ui.Layer, optedIn.pickerWindow.content).categoryID > 0,
+    true,
+    "a reopened popup retains its owner's auto mode"
+)
 optedIn:Close()
 
 local autoScreenHost = Components.new(ui.Layer, screen, { categoryID = "auto" })
 local legacyPicker = ColourPicker.new(optionOwner, { windowParent = autoScreenHost })
 expect(legacyPicker:Open(), true, "a legacy picker opens on the shared physical host")
-expect(Components.new(ui.Layer, legacyPicker.pickerWindow.content).categoryID, 0,
-    "legacy popup descendants do not inherit an unrelated auto picker policy")
+expect(
+    Components.new(ui.Layer, legacyPicker.pickerWindow.content).categoryID,
+    0,
+    "legacy popup descendants do not inherit an unrelated auto picker policy"
+)
 legacyPicker:Close()
 
 local valueNotifications = 0
@@ -399,31 +408,41 @@ local raw = ColourPicker.new(screen, {
     value = 0x33669980,
     onChange = function() valueNotifications = valueNotifications + 1 end,
 })
-local function beginValue(picker)
-    local root = picker.valueField.root
-    root.subscriptions[ui.Hook.ONCLICK](root)
+local function beginValue(control)
+    local root = control.valueField.root
+    root.subscriptions[ui.Hook.ONCLICK].prettyui_control(root)
 end
-local function editValue(picker, text, reason)
-    local root = picker.valueField.root
+local function editValue(control, text, reason)
+    local root = control.valueField.root
     root.content = text
-    root.subscriptions[ui.Hook.ONCONTENTCHANGED](
-        root, reason or ui.InputFieldActionResult.CONTENT_CHANGE, text)
+    root.subscriptions[ui.Hook.ONCONTENTCHANGED].prettyui_control(
+        root,
+        reason or ui.InputFieldActionResult.CONTENT_CHANGE,
+        text
+    )
 end
 
-local function expectCaptionAligned(picker)
-    local field = picker.valueField.root
-    local preview = picker.previewButton.root
-    local textWidth = config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(
-        picker.valueField:GetText(), false)
+local function expectCaptionAligned(control)
+    local field = control.valueField.root
+    local preview = control.previewButton.root
+    local textWidth = config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(control.valueField:GetText(), false)
     local centre = preview.x + preview.width / 2
-    expect(math.abs(field.x + field.contentMargin.left + textWidth / 2 - centre) <= 0.5,
-        true, "raw value text shares the preview centre with proportional glyph widths")
-    expect(math.abs(picker.valueUnderline.x + picker.valueUnderline.width / 2 - centre) <= 0.5,
-        true, "the hover underline shares the preview centre")
-    expect(picker.valueUnderline.width, textWidth, "the hover underline fits the text")
-    expect(field.y - preview.y - preview.height,
-        picker.acceptButton.root.y - field.y - field.height,
-        "the value field has balanced gaps above and below")
+    expect(
+        math.abs(field.x + field.contentMargin.left + textWidth / 2 - centre) <= 0.5,
+        true,
+        "raw value text shares the preview centre with proportional glyph widths"
+    )
+    expect(
+        math.abs(control.valueUnderline.x + control.valueUnderline.width / 2 - centre) <= 0.5,
+        true,
+        "the hover underline shares the preview centre"
+    )
+    expect(control.valueUnderline.width, textWidth, "the hover underline fits the text")
+    expect(
+        field.y - preview.y - preview.height,
+        control.acceptButton.root.y - field.y - field.height,
+        "the value field has balanced gaps above and below"
+    )
 end
 
 raw:Open()
@@ -432,9 +451,9 @@ expect(raw.valueField.root.containerSprite.rgba, 0, "the idle caption has no inp
 expect(raw.valueUnderline.hidden, true, "the idle caption has no underline")
 local caption = raw.valueField.root
 expectCaptionAligned(raw)
-caption.subscriptions[ui.Hook.ONMOUSEOVER]()
+caption.subscriptions[ui.Hook.ONMOUSEOVER].prettyui_control()
 expect(raw.valueUnderline.hidden, false, "hover underlines the editable caption")
-caption.subscriptions[ui.Hook.ONMOUSELEAVE]()
+caption.subscriptions[ui.Hook.ONMOUSELEAVE].prettyui_control()
 expect(raw.valueUnderline.hidden, true, "leaving hides the underline")
 beginValue(raw)
 expect(raw.valueEditing, true, "clicking the caption begins editing")
@@ -478,7 +497,13 @@ expect(raw.pickerWindow, nil, "Accept closes the picker")
 raw:Open()
 beginValue(raw)
 for _, invalid in ipairs({
-    "", "#", "#12345", "1122334", "GG112233", "0x112233", "#100000000",
+    "",
+    "#",
+    "#12345",
+    "1122334",
+    "GG112233",
+    "0x112233",
+    "#100000000",
 }) do
     editValue(raw, invalid)
     expect(raw.acceptButton.disabled, true, "incomplete or invalid hex disables Accept")
@@ -504,18 +529,20 @@ raw:SetValue(0x10203040, false)
 expect(raw.valueField:GetText(), "#10203040", "external changes resync the caption")
 expect(raw.preview.rgba, 0x10203040, "external changes resync the preview")
 expect(raw.valueEditing, false, "external changes end the previous edit")
-raw.valueField.root.subscriptions[ui.Hook.ONCONTENTCHANGED](
-    raw.valueField.root, ui.InputFieldActionResult.CONTENT_CHANGE, "#FFFFFFFF")
+raw.valueField.root.subscriptions[ui.Hook.ONCONTENTCHANGED].prettyui_control(
+    raw.valueField.root,
+    ui.InputFieldActionResult.CONTENT_CHANGE,
+    "#FFFFFFFF"
+)
 expect(raw.pendingColour, 0x10203040, "late native notifications cannot restore stale text")
 expect(raw.valueEditing, false, "late native notifications cannot reopen editing")
 beginValue(raw)
 editValue(raw, "")
-raw.hueHit.subscriptions[ui.Hook.ONCLICK](raw.hueHit, 12, 0)
+raw.hueHit.subscriptions[ui.Hook.ONCLICK].prettyui_control(raw.hueHit, 12, 0)
 expect(raw.valueEditing, false, "dragging the picker returns to caption mode")
-expect(raw.valueField:GetText(), string.format("#%08X", raw.pendingColour),
-    "dragging keeps the caption synchronized")
+expect(raw.valueField:GetText(), string.format("#%08X", raw.pendingColour), "dragging keeps the caption synchronized")
 expect(raw.acceptButton.disabled, false, "dragging replaces incomplete value input")
-raw.hueHit.subscriptions[ui.Hook.ONRELEASE](raw.hueHit, 12, 0)
+raw.hueHit.subscriptions[ui.Hook.ONRELEASE].prettyui_control(raw.hueHit, 12, 0)
 raw:Close()
 raw:SetDisabled(true)
 expect(raw:Open(), false, "disabled swatches cannot open the picker")
@@ -535,9 +562,9 @@ expect(alphaValue.pendingHue, 0, "packed-value edits synchronize hue")
 expect(alphaValue.fieldMarkerVertical.x, 143, "packed-value edits synchronize value")
 expect(alphaValue.fieldMarkerHorizontal.y, 12, "packed-value edits synchronize saturation")
 expect(alphaValue.alphaMarker.x, 47, "packed-value edits synchronize the alpha marker")
-alphaValue.alphaHit.subscriptions[ui.Hook.ONCLICK](alphaValue.alphaHit, 127, 12)
+alphaValue.alphaHit.subscriptions[ui.Hook.ONCLICK].prettyui_control(alphaValue.alphaHit, 127, 12)
 expect(alphaValue.valueField:GetText(), "#FF0000FF", "the alpha slider updates the caption")
-alphaValue.alphaHit.subscriptions[ui.Hook.ONRELEASE](alphaValue.alphaHit, 127, 12)
+alphaValue.alphaHit.subscriptions[ui.Hook.ONRELEASE].prettyui_control(alphaValue.alphaHit, 127, 12)
 alphaValue:Destroy()
 
 local upperBound = ColourPicker.new(screen, { value = 0xFFFFFFFF })

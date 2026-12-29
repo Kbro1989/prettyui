@@ -23,6 +23,16 @@ function TextField.getSize(options)
     return options.width or DEFAULT_WIDTH, options.height or DEFAULT_HEIGHT
 end
 
+local function applyInputAppearance(root, options)
+    root.contentMargin = options.contentMargin or ui.Margin.new(8, CONTENT_TOP_INSET, 8, 0)
+    root.text.font = options.font or id.Font.MUSEO_SANS_15PT_REGULAR
+    root.text.rgba = options.colour or options.color or DEFAULT_TEXT_COLOUR
+    root.text.isShadowed = options.shadowed ~= false
+    root.emptyTextRGBA = options.placeholderColour or options.placeholderColor or DEFAULT_PLACEHOLDER_COLOUR
+    root.caretRGBA = options.caretColour or options.caretColor or Palette.CARET
+    root.selectionHighlightRGBA = options.selectionColour or options.selectionColor or Palette.SELECTED
+end
+
 function TextField.new(parent, options)
     options = options or {}
     local self = setmetatable({}, TextField)
@@ -33,6 +43,7 @@ function TextField.new(parent, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.InputField, parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root.stylesheetID = options.stylesheetID or id.StyleSheet.INPUT_DEFAULT
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(
@@ -49,16 +60,7 @@ function TextField.new(parent, options)
     self.root.inputMode = options.inputMode or ui.InputFieldKeyHandlingMode.DEFAULT
     self.root.emptyText = options.placeholder or options.emptyText or ""
     self.root.content = tostring(options.text or options.content or "")
-    self.root.contentMargin = options.contentMargin
-        or ui.Margin.new(8, CONTENT_TOP_INSET, 8, 0)
-    self.root.text.font = options.font or id.Font.MUSEO_SANS_15PT_REGULAR
-    self.root.text.rgba = options.colour or options.color or DEFAULT_TEXT_COLOUR
-    self.root.text.isShadowed = options.shadowed ~= false
-    self.root.emptyTextRGBA = options.placeholderColour or options.placeholderColor or DEFAULT_PLACEHOLDER_COLOUR
-    self.root.caretRGBA = options.caretColour or options.caretColor or Palette.CARET
-    self.root.selectionHighlightRGBA = options.selectionColour
-        or options.selectionColor
-        or Palette.SELECTED
+    applyInputAppearance(self.root, options)
     self.root.enabled = not self.disabled
     self.root.clickthrough = self.disabled
     Wheel.bind(self.root, options)
@@ -70,7 +72,7 @@ function TextField.new(parent, options)
         self.root.containerSprite.isTiling = true
     end
 
-    self.root:Subscribe(ui.Hook.ONCONTENTCHANGED, function(_, reason, content)
+    Components.subscribe(self.root, ui.Hook.ONCONTENTCHANGED, "prettyui_control", function(_, reason, content)
         if self._suppressCallbacks then return false end
         if self.onChange then self.onChange(self, reason, content) end
         if self.onSubmit and reason == ui.InputFieldActionResult.SUBMIT then
@@ -147,14 +149,16 @@ function TextField:SetTooltip(value)
 end
 
 function TextField:Destroy()
+    Tooltip.releaseOwner(self)
     if self._scrollController then
         self._scrollController:UnregisterClipTarget(self)
         self._scrollController = nil
     end
     self._unclippedAppearance = nil
     Tooltip.unbind(self)
+    self.onChange, self.onSubmit = nil, nil
     if self.root then
-        if ui.Interfaces:GetInterface(self.interfaceID) ~= nil then self.root:Destroy() end
+        Components.destroy(self.root, self.interfaceID)
         self.root = nil
     end
 end

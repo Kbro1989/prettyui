@@ -3,6 +3,7 @@ local Tooltip = require("src/tooltip")
 local Wheel = require("src/core/wheel")
 local clamp = require("src/core/math").clamp
 local Components = require("src/core/components")
+local Lifetime = require("src/core/component_lifetime")
 
 local ItemSlot = {}
 ItemSlot.__index = ItemSlot
@@ -43,13 +44,12 @@ function ItemSlot:_UpdateDisabled()
     if self.item ~= nil then
         self.item.alpha = self.disabled and DISABLED_ITEM_ALPHA or 1
     end
-    self.disabledOverlay.hidden = not visible
+    Components.setHidden(self.disabledOverlay, not visible)
     if visible then self.disabledOverlay:MoveToFront() end
 end
 
-
 function ItemSlot:_CreateItemSprite()
-    if self.item then self.item:Destroy() end
+    if self.item then Components.destroy(self.item, self.interfaceID) end
     self.item = nil
     local id = objectID(self.object)
     if id == nil then
@@ -74,7 +74,7 @@ function ItemSlot:_CreateDragItemSprite()
     self.dragItem:SetPos(self.itemInset, self.itemInset)
     self.dragItem:SetSize(SLOT_SIZE - self.itemInset * 2, SLOT_SIZE - self.itemInset * 2)
     self.dragItem.clickthrough = true
-    self.dragItem.hidden = true
+    Components.setHidden(self.dragItem, true)
     self.dragItem.alpha = 0.5
     if self.outlineWidth ~= nil then self.dragItem.outlineWidth = self.outlineWidth end
     if self.shadowRGBA ~= nil then self.dragItem.shadowRGBA = self.shadowRGBA end
@@ -91,14 +91,14 @@ function ItemSlot:_ShowDragItem()
     else
         self.dragItem.associatedObjectQuantityMode = ui.ObjectQuantityDisplayMode.NEVER
     end
-    self.dragItem.hidden = false
+    Components.setHidden(self.dragItem, false)
     self.dragItem:MoveToFront()
     return true
 end
 
 function ItemSlot:_HideDragItem()
-    if self.dragItem and ui.Interfaces:GetInterface(self.interfaceID) ~= nil then
-        self.dragItem.hidden = true
+    if self.dragItem and Lifetime.available(Lifetime.scope(self.dragItem)) then
+        Components.setHidden(self.dragItem, true)
     end
 end
 
@@ -112,7 +112,7 @@ function ItemSlot:_UpdateTooltip()
     end
 end
 
-function ItemSlot.new(parent, object, options)
+local function buildItemSlot(parent, object, options)
     options = options or {}
 
     local self = setmetatable({}, ItemSlot)
@@ -130,12 +130,8 @@ function ItemSlot.new(parent, object, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.Layer, parent, options)
-    self.root:SetPos(
-        options.x or 0,
-        options.y or 0,
-        options.xAnchor or 0,
-        options.yAnchor or 0
-    )
+    Tooltip.own(self, self.root, parent)
+    self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(SLOT_SIZE, SLOT_SIZE)
     self.root.clickthrough = options.clickthrough ~= false
     Wheel.bind(self.root, options)
@@ -159,6 +155,10 @@ function ItemSlot.new(parent, object, options)
 
     self:_UpdateTooltip()
     return self
+end
+
+function ItemSlot.new(parent, object, options)
+    return Components.withBatch(parent, function() return buildItemSlot(parent, object, options) end)
 end
 
 function ItemSlot:SetObject(object, quantity)
@@ -187,20 +187,26 @@ function ItemSlot:SetTooltip(value)
 end
 
 function ItemSlot:Destroy()
+    Tooltip.releaseOwner(self)
+    local firstError
     if self.tooltip then
-        self.tooltip:Destroy()
+        local tooltip = self.tooltip
         self.tooltip = nil
+        local ok, err = pcall(tooltip.Destroy, tooltip)
+        if not ok then firstError = err end
     end
     if self.root then
-        if ui.Interfaces:GetInterface(self.interfaceID) ~= nil then self.root:Destroy() end
+        local ok, err = pcall(Components.destroy, self.root, self.interfaceID)
+        if not ok and firstError == nil then firstError = err end
         self.root = nil
-        self.background = nil
-        self.item = nil
-        self.dragItem = nil
-        self.disabledOverlay = nil
-        self.parent = nil
-        self.onObjectChange = nil
     end
+    self.background = nil
+    self.item = nil
+    self.dragItem = nil
+    self.disabledOverlay = nil
+    self.parent = nil
+    self.onObjectChange = nil
+    if firstError ~= nil then error(firstError, 0) end
 end
 
 return ItemSlot

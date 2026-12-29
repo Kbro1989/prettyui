@@ -1,13 +1,9 @@
 local Layout = require("src/core/layout")
+local ContentMethods = require("src/core/content_methods")
 local Cursor = require("src/core/cursor")
 local FancyButton = require("src/fancy_button")
-local ComboBox = require("src/combo_box")
-local List = require("src/list")
 local SimpleButton = require("src/simple_button")
-local Slider = require("src/slider")
-local TextField = require("src/text_field")
 local Sprites = require("src/core/sprites")
-local Text = require("src/text")
 local Tooltip = require("src/tooltip")
 local Wheel = require("src/core/wheel")
 local Components = require("src/core/components")
@@ -18,41 +14,16 @@ CollapseButton.__index = CollapseButton
 local SEGMENT_SIZE = 20
 local MIN_WIDTH = SEGMENT_SIZE * 3
 local CONTENT_GAP = 4
-local ITEM_GAP = 4
 local DEFAULT_INDENT = 20
 local TEXT_COLOUR = 0xE7D7B0FF
 local DISABLED_TEXT_COLOUR = 0x777777FF
-local BODY_LINE_HEIGHT = 18
-
-local function bodyFont(options)
-    if options.font ~= nil and config.Font.FromID ~= nil then
-        local succeeded, font = pcall(function() return config.Font.FromID(options.font) end)
-        if succeeded and font ~= nil then return font end
-    end
-    return config.Font.MUSEO_SANS_15PT_REGULAR
-end
-
-local function bodyLineHeight(font, options)
-    if options.lineSpacing ~= nil then return options.lineSpacing end
-    if options.font ~= nil then
-        local succeeded, baseline = pcall(function() return font.baseline end)
-        if succeeded and baseline ~= nil then return baseline end
-    end
-    return BODY_LINE_HEIGHT
-end
-
-local function copyOptions(value)
-    local copy = {}
-    if type(value) == "table" then
-        for key, option in pairs(value) do copy[key] = option end
-    end
-    return copy
-end
 
 local function measureText(text)
-    local succeeded, width = pcall(function()
-        return config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(text, false)
-    end)
+    local succeeded, width = pcall(
+        function()
+            return config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(text, false)
+        end
+    )
     return succeeded and width or #text * 7
 end
 
@@ -82,18 +53,17 @@ local function buildCollapseButton(parent, text, options)
     self.pressed = false
     self.indent = options.indent or DEFAULT_INDENT
     self.contentHeight = 0
-    self.children = {}
-    self.labels = {}
     self.equalizedButtons = {}
     self.onToggle = options.onToggle
     self._onScrollWheel = options._onScrollWheel
-    self._scrollController = options._scrollController
+    self._scroll = options._scrollController
     self.hoverCursor = options.hoverCursor or config.Cursor.CURSOR_BLANK
     self.textColour = options.colour or TEXT_COLOUR
     self.disabledTextColour = options.disabledColour or DISABLED_TEXT_COLOUR
 
     self.interfaceID = parent.interfaceID
     self.root = Components.newContent(parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(width, SEGMENT_SIZE, options.widthAnchor or 0, 0)
     Wheel.bind(self.root, options)
@@ -125,39 +95,42 @@ local function buildCollapseButton(parent, text, options)
     self.content = Components.newContent(self.root)
     self.content:SetPos(self.indent, SEGMENT_SIZE + CONTENT_GAP)
     self.content:SetSize(-self.indent, 0, 1.0)
-    self.content.hidden = not self.expanded
+    Components.setHidden(self.content, not self.expanded)
     self.content.clickthrough = false
     Wheel.bind(self.content, options)
+    -- The indent already insets the content, so the layout adds no padding of its own.
+    Layout.configure(self, { startY = 0, padding = 0, stackBelowPositioned = true })
 
     local parentContext = Tooltip.getContext(parent)
     local tooltipParent = parentContext and parentContext.parent or parent
     self.contentTooltipContext = Tooltip.registerContext(self.content, tooltipParent, function(target)
         local rootX = self.root.x or 0
         local rootY = self.root.y or 0
-        if parentContext then rootX, rootY = parentContext.position(self.root) end
-        return rootX + (self.content.x or 0) + (target.x or 0),
-            rootY + (self.content.y or 0) + (target.y or 0)
+        if parentContext then
+            rootX, rootY = parentContext.position(self.root)
+        end
+        return rootX + (self.content.x or 0) + (target.x or 0), rootY + (self.content.y or 0) + (target.y or 0)
     end, parentContext)
 
-    self.root:Subscribe(ui.Hook.ONMOUSEOVER, function()
+    Components.subscribe(self.root, ui.Hook.ONMOUSEOVER, "prettyui_control", function()
         if self.disabled then return false end
         self.hovered = true
         self:_UpdateState()
         return true
     end)
-    self.root:Subscribe(ui.Hook.ONMOUSELEAVE, function()
+    Components.subscribe(self.root, ui.Hook.ONMOUSELEAVE, "prettyui_control", function()
         self.hovered = false
         self.pressed = false
         self:_UpdateState()
         return true
     end)
-    self.root:Subscribe(ui.Hook.ONCLICK, function()
+    Components.subscribe(self.root, ui.Hook.ONCLICK, "prettyui_control", function()
         if self.disabled then return false end
         self.pressed = true
         self:SetExpanded(not self.expanded)
         return false
     end)
-    self.root:Subscribe(ui.Hook.ONRELEASE, function()
+    Components.subscribe(self.root, ui.Hook.ONRELEASE, "prettyui_control", function()
         self.pressed = false
         self:_UpdateState()
         return false
@@ -192,16 +165,14 @@ function CollapseButton:_Resize()
     end
 end
 
-function CollapseButton:_SetContentHeight(height)
+function CollapseButton:SetContentHeight(height)
     self.contentHeight = height
     self.content:SetHeight(height)
-    self:_Resize()
+    if self.expanded then self:_Resize() end
 end
 
-function CollapseButton:_NextContentY(options)
-    if options.y ~= nil then return options.y end
-    if self.contentHeight == 0 then return 0 end
-    return self.contentHeight + (options.marginTop or ITEM_GAP)
+function CollapseButton:RefreshLayout()
+    Layout.refresh(self)
 end
 
 function CollapseButton:BindFlow(owner)
@@ -230,109 +201,31 @@ function CollapseButton:_RegisterEqualizedButton(button, preferredWidth)
     self:_EqualizeButtonWidths()
 end
 
+ContentMethods.installSingle(CollapseButton, {
+    exclude = { AddTabs = true, AddPanel = true, AddCollapseButton = true },
+})
+
+local addSimpleButton = CollapseButton.AddSimpleButton
+local addFancyButton = CollapseButton.AddFancyButton
+
+-- these two adds are maintained to allow equalizedButtons
 function CollapseButton:AddSimpleButton(content, action, options)
-    options = copyOptions(options)
-    if options._onScrollWheel == nil then options._onScrollWheel = self._onScrollWheel end
-    local width, height = SimpleButton.getSize(content, options)
-    options.x = options.x or 0
-    options.y = self:_NextContentY(options)
-    local button = SimpleButton.new(self.content, content, action, options)
-    table.insert(self.children, button)
-    if type(content) == "string" then self:_RegisterEqualizedButton(button, width) end
-    self:_SetContentHeight(math.max(self.contentHeight, options.y + height))
+    local button = addSimpleButton(self, content, action, options)
+    if type(content) == "string" then self:_RegisterEqualizedButton(button, SimpleButton.getSize(content, options)) end
     return button
 end
 
 function CollapseButton:AddFancyButton(text, action, options)
-    options = copyOptions(options)
-    if options._onScrollWheel == nil then options._onScrollWheel = self._onScrollWheel end
-    local width, height = FancyButton.getSize(text, options)
-    options.x = options.x or 0
-    options.y = self:_NextContentY(options)
-    local button = FancyButton.new(self.content, text, action, options)
-    table.insert(self.children, button)
-    self:_RegisterEqualizedButton(button, width)
-    self:_SetContentHeight(math.max(self.contentHeight, options.y + height))
+    local button = addFancyButton(self, text, action, options)
+    self:_RegisterEqualizedButton(button, FancyButton.getSize(text, options))
     return button
-end
-
-
-function CollapseButton:AddSlider(options)
-    options = copyOptions(options)
-    if options._onScrollWheel == nil then options._onScrollWheel = self._onScrollWheel end
-    local _, height = Slider.getSize(options)
-    options.x = options.x or 0
-    options.y = self:_NextContentY(options)
-    options.width = options.width or 0
-    options.widthAnchor = options.widthAnchor == nil and 1.0 or options.widthAnchor
-    local slider = Slider.new(self.content, options)
-    table.insert(self.children, slider)
-    self:_SetContentHeight(math.max(self.contentHeight, options.y + height))
-    return slider
-end
-
-local function addFullWidthControl(self, module, options)
-    options = copyOptions(options)
-    if options._onScrollWheel == nil then options._onScrollWheel = self._onScrollWheel end
-    if options._scrollController == nil then
-        options._scrollController = self._scrollController
-    end
-    local _, height = module.getSize(options)
-    options.x = options.x or 0
-    options.y = self:_NextContentY(options)
-    options.width = options.width or 0
-    options.widthAnchor = options.widthAnchor == nil and 1.0 or options.widthAnchor
-    local component = module.new(self.content, options)
-    table.insert(self.children, component)
-    self:_SetContentHeight(math.max(self.contentHeight, options.y + height))
-    return component
-end
-
-function CollapseButton:AddTextField(options)
-    return addFullWidthControl(self, TextField, options)
-end
-
-function CollapseButton:AddKeybindField(options)
-    return addFullWidthControl(self, require("src/keybind_field"), options)
-end
-
-function CollapseButton:AddComboBox(options)
-    return addFullWidthControl(self, ComboBox, options)
-end
-
-function CollapseButton:AddList(options)
-    return addFullWidthControl(self, List, options)
-end
-
-function CollapseButton:AddText(value)
-    local options = type(value) == "table" and copyOptions(value) or { text = tostring(value or "") }
-    if options._onScrollWheel == nil then options._onScrollWheel = self._onScrollWheel end
-    options.text = tostring(options.text or "")
-    options.x = options.x or 0
-    options.y = self:_NextContentY(options)
-    local availableWidth = math.max(1, (self.root.width or MIN_WIDTH) - self.indent)
-    if options.height == nil then
-        local font = bodyFont(options)
-        local succeeded, lines = pcall(function()
-            return font:GetStringLineCount(
-                options.text, availableWidth, false, false, false
-            )
-        end)
-        options.height = math.max(24, (succeeded and lines or 1) * bodyLineHeight(font, options) + 6)
-    end
-    options.width = options.width or 0
-    options.widthAnchor = options.widthAnchor == nil and 1.0 or options.widthAnchor
-    local label = Text.new(self.content, options)
-    table.insert(self.labels, label)
-    self:_SetContentHeight(math.max(self.contentHeight, options.y + options.height))
-    return label
 end
 
 function CollapseButton:SetExpanded(expanded)
     expanded = expanded == true
     if self.expanded == expanded then return end
     self.expanded = expanded
-    self.content.hidden = not expanded
+    Components.setHidden(self.content, not expanded)
     self:_Resize()
     self:_UpdateState()
     if self.onToggle then self.onToggle(self, expanded) end
@@ -387,32 +280,29 @@ function CollapseButton:_UpdateState()
 end
 
 function CollapseButton:Destroy()
-    local loaded = ui.Interfaces:GetInterface(self.interfaceID) ~= nil
+    if self._destroying then return end
+    self._destroying = true
+    Tooltip.releaseOwner(self)
+    self._destroyingManagedFlow = true
+    local problem
+    local function drain(callback, ...)
+        local ok, failure = Components.tryCleanup(callback, ...)
+        if not ok and problem == nil then problem = failure end
+    end
+    if self.content then drain(Tooltip.destroyOwned, self.content) end
     if self.content then
-        Tooltip.unregisterContext(self.content)
+        drain(Tooltip.unregisterContext, self.content)
         self.contentTooltipContext = nil
     end
-    for index = #self.children, 1, -1 do
-        local child = self.children[index]
-        if child then
-            child:Destroy()
-        end
-    end
-    self.children = {}
-    if loaded then
-        for index = #self.labels, 1, -1 do
-            local label = self.labels[index]
-            if label then label:Destroy() end
-        end
-    end
-    self.labels = {}
+    drain(Layout.destroyManaged, self)
     self.equalizedButtons = {}
     Tooltip.unbind(self)
     if self.root then
-        if loaded then self.root:Destroy() end
+        Components.destroy(self.root, self.interfaceID)
         self.root = nil
         self.content = nil
     end
+    if problem ~= nil then error(problem, 0) end
 end
 
 return CollapseButton

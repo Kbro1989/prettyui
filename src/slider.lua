@@ -5,6 +5,8 @@ local Sprites = require("src/core/sprites")
 local Tooltip = require("src/tooltip")
 local Wheel = require("src/core/wheel")
 local InterfaceMouse = require("src/core/mouse")
+local Lifetime = require("src/core/component_lifetime")
+local Scroll = require("src/core/scroll")
 
 local Slider = {}
 Slider.__index = Slider
@@ -66,6 +68,7 @@ function Slider.new(parent, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.Layer, parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(options.width or requestedWidth, HEIGHT, options.widthAnchor or 0)
     self.root.clickthrough = false
@@ -125,7 +128,7 @@ function Slider.new(parent, options)
     self:_BindButton(self.decrease, -1)
     self:_BindButton(self.increase, 1)
 
-    self.track:Subscribe(ui.Hook.ONCLICK, function(_, clickX)
+    Components.subscribe(self.track, ui.Hook.ONCLICK, "prettyui_control", function(_, clickX)
         if self.disabled then return false end
         local travel = math.max(1, self.track.width - THUMB_WIDTH)
         local ratio = clamp((clickX - THUMB_WIDTH / 2) / travel, 0, 1)
@@ -133,17 +136,17 @@ function Slider.new(parent, options)
         return false
     end)
 
-    self.thumbDrag:Subscribe(ui.Hook.ONMOUSEOVER, function()
+    Components.subscribe(self.thumbDrag, ui.Hook.ONMOUSEOVER, "prettyui_control", function()
         self.thumbHovered = true
         self:_UpdateState()
         return true
     end)
-    self.thumbDrag:Subscribe(ui.Hook.ONMOUSELEAVE, function()
+    Components.subscribe(self.thumbDrag, ui.Hook.ONMOUSELEAVE, "prettyui_control", function()
         self.thumbHovered = false
         self:_UpdateState()
         return true
     end)
-    self.thumbDrag:Subscribe(ui.Hook.ONCLICK, function(component, x, y)
+    Components.subscribe(self.thumbDrag, ui.Hook.ONCLICK, "prettyui_control", function(component, x, y)
         if self.disabled then return false end
         InterfaceMouse.BeginCapture(component)
         local mouse = InterfaceMouse.GetPosition(component, x, y)
@@ -155,21 +158,43 @@ function Slider.new(parent, options)
         self:_UpdateState()
         return false
     end)
-    self.thumbDrag:Subscribe(ui.Hook.ONHOLD, function(component, x, y)
-        return self:_UpdateDrag(component, x, y)
-    end)
-    self.thumbDrag:Subscribe(ui.Hook.ONDRAG, function(component, x, y)
-        return self:_UpdateDrag(component, x, y)
-    end)
-    self.thumbDrag:Subscribe(ui.Hook.ONRELEASE, function()
-        return self:_StopDrag()
-    end)
-    self.thumbDrag:Subscribe(ui.Hook.ONDRAGCOMPLETE, function()
-        return self:_StopDrag()
-    end)
+    Components.subscribe(
+        self.thumbDrag,
+        ui.Hook.ONHOLD,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_UpdateDrag(component, x, y)
+        end
+    )
+    Components.subscribe(
+        self.thumbDrag,
+        ui.Hook.ONDRAG,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_UpdateDrag(component, x, y)
+        end
+    )
+    Components.subscribe(
+        self.thumbDrag,
+        ui.Hook.ONRELEASE,
+        "prettyui_control",
+        function()
+            return self:_StopDrag()
+        end
+    )
+    Components.subscribe(
+        self.thumbDrag,
+        ui.Hook.ONDRAGCOMPLETE,
+        "prettyui_control",
+        function()
+            return self:_StopDrag()
+        end
+    )
 
     self:SetValue(options.value == nil and self.min or options.value, false)
     self:SetDisabled(self.disabled)
+    self.widthScroll = Scroll.findContaining(Tooltip.getContext(parent))
+    if self.widthScroll then self.widthScroll:RegisterWidthTarget(self) end
     Tooltip.bind(self, self.root, parent, options.tooltip)
     return self
 end
@@ -181,25 +206,30 @@ function Slider:_BindButton(component, direction)
     else
         self.increaseState = state
     end
-    component:Subscribe(ui.Hook.ONMOUSEOVER, function()
+    Components.subscribe(component, ui.Hook.ONMOUSEOVER, "prettyui_control", function()
         state.hovered = true
         self:_UpdateState()
         return true
     end)
-    component:Subscribe(ui.Hook.ONMOUSELEAVE, function()
+    Components.subscribe(component, ui.Hook.ONMOUSELEAVE, "prettyui_control", function()
         state.hovered = false
         state.pressed = false
         self:_UpdateState()
         return true
     end)
-    component:Subscribe(ui.Hook.ONCLICK, function()
-        if self.disabled or (direction < 0 and self.value <= self.min) or
-            (direction > 0 and self.value >= self.max) then return false end
+    Components.subscribe(component, ui.Hook.ONCLICK, "prettyui_control", function()
+        if
+            self.disabled
+            or (direction < 0 and self.value <= self.min)
+            or (direction > 0 and self.value >= self.max)
+        then
+            return false
+        end
         state.pressed = true
         self:SetValue(self.value + direction * self.step)
         return false
     end)
-    component:Subscribe(ui.Hook.ONRELEASE, function()
+    Components.subscribe(component, ui.Hook.ONRELEASE, "prettyui_control", function()
         state.pressed = false
         self:_UpdateState()
         return false
@@ -250,12 +280,22 @@ function Slider:_LayoutValue()
     local filledWidth = thumbX + math.ceil(THUMB_WIDTH / 2)
     local middleWidth = math.max(0, filledWidth - BAR_END_WIDTH * 2)
     local barHidden = self.value <= self.min
-    self.barLeft.hidden = barHidden
+    Components.setHidden(self.barLeft, barHidden)
     self.barMiddle:SetWidth(middleWidth)
-    self.barMiddle.hidden = barHidden or middleWidth == 0
+    Components.setHidden(self.barMiddle, barHidden or middleWidth == 0)
     self.barRight:SetX(math.max(BAR_END_WIDTH, filledWidth - BAR_END_WIDTH))
-    self.barRight.hidden = barHidden
+    Components.setHidden(self.barRight, barHidden)
     if self.dragStart == nil then self:_LayoutThumbDrag() end
+end
+
+-- Places the marker and filled bar based on the track's current width.
+function Slider:Refresh()
+    if self.root == nil or ui.Interfaces:GetInterface(self.interfaceID) == nil then return end
+    self:_LayoutValue()
+end
+
+function Slider:_OnContentWidthChanged()
+    self:Refresh()
 end
 
 function Slider:_LayoutThumbDrag()
@@ -281,7 +321,7 @@ function Slider:_StopDrag()
     self.dragStart = nil
     self.thumbPressed = false
     self.thumbHovered = false
-    if self.root and self.thumbDrag and ui.Interfaces:GetInterface(self.interfaceID) ~= nil then
+    if self.root and self.thumbDrag and Lifetime.available(Lifetime.scope(self.root)) then
         self:_LayoutThumbDrag()
         self:_UpdateState()
     end
@@ -321,15 +361,19 @@ function Slider:SetTooltip(value)
 end
 
 function Slider:Destroy()
+    if self.widthScroll then
+        self.widthScroll:UnregisterWidthTarget(self)
+        self.widthScroll = nil
+    end
     self:_StopDrag()
+    Tooltip.releaseOwner(self)
     Tooltip.unbind(self)
-    local loaded = ui.Interfaces:GetInterface(self.interfaceID) ~= nil
     if self.thumbDrag then
-        if loaded then self.thumbDrag:Destroy() end
+        Components.destroy(self.thumbDrag, self.interfaceID)
         self.thumbDrag = nil
     end
     if self.root then
-        if loaded then self.root:Destroy() end
+        Components.destroy(self.root, self.interfaceID)
         self.root = nil
     end
     self.parent = nil

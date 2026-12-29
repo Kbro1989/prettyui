@@ -24,12 +24,22 @@ local function fontConfig(fontID, isTitle)
 end
 
 local function lineHeight(font, options)
-    if options.lineSpacing ~= nil then return options.lineSpacing end
-    if options.font ~= nil then
-        local succeeded, baseline = pcall(function() return font.baseline end)
-        if succeeded and baseline ~= nil then return baseline end
-    end
+    if options.lineSpacing ~= nil and options.lineSpacing > 0 then return options.lineSpacing end
+    local succeeded, baseline = pcall(function() return font.baseline end)
+    if succeeded and baseline ~= nil then return baseline end
     return BODY_LINE_HEIGHT
+end
+
+local function setAppearance(label, options, isTitle)
+    label.content = options.text or ""
+    label.font = options.font or (isTitle and TITLE_FONT or BODY_FONT)
+    label.rgba = options.colour or (isTitle and DEFAULT_TITLE_COLOUR or DEFAULT_TEXT_COLOUR)
+    label.isShadowed = options.shadowed ~= false
+    label.alignHorizontal = options.alignHorizontal or ui.AlignMode.TOPLEFT
+    label.alignVertical = options.alignVertical or ui.AlignMode.CENTRE
+    label.maxLines = options.maxLines or 0
+    if options.lineSpacing ~= nil then label.lineSpacing = options.lineSpacing end
+    if options.tooltip ~= nil then label.enabled = true end
 end
 
 local function create(parent, options, isTitle)
@@ -39,27 +49,9 @@ local function create(parent, options, isTitle)
     if widthAnchor == nil then widthAnchor = width <= 0 and 1.0 or 0 end
 
     local label = Components.new(ui.Text, parent, options)
-    label:SetPos(
-        options.x or 0,
-        options.y or 0,
-        options.xAnchor or 0,
-        options.yAnchor or 0
-    )
-    label:SetSize(
-        width,
-        options.height or (isTitle and 28 or 24),
-        widthAnchor,
-        options.heightAnchor or 0
-    )
-    label.content = options.text or ""
-    label.font = options.font or (isTitle and TITLE_FONT or BODY_FONT)
-    label.rgba = options.colour or (isTitle and DEFAULT_TITLE_COLOUR or DEFAULT_TEXT_COLOUR)
-    label.isShadowed = options.shadowed ~= false
-    label.alignHorizontal = options.alignHorizontal or ui.AlignMode.TOPLEFT
-    label.alignVertical = options.alignVertical or ui.AlignMode.CENTRE
-    label.maxLines = options.maxLines ~= nil and options.maxLines or (isTitle and 1 or 0)
-    if options.lineSpacing ~= nil then label.lineSpacing = options.lineSpacing end
-    if options.tooltip ~= nil then label.enabled = true end
+    label:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
+    label:SetSize(width, options.height or (isTitle and 28 or 24), widthAnchor, options.heightAnchor or 0)
+    setAppearance(label, options, isTitle)
     Wheel.bind(label, options)
     Tooltip.attach(label, parent, options.tooltip, TOOLTIP_HOVER)
 
@@ -70,28 +62,46 @@ local function textOptions(value)
     if type(value) ~= "table" then return { text = tostring(value or "") } end
 
     local copy = {}
-    for key, option in pairs(value) do copy[key] = option end
+    for key, option in pairs(value) do
+        copy[key] = option
+    end
     return copy
+end
+
+local function bindWrapping(owner, label, options, isTitle)
+    local measuredWidth, measuredText
+    local function refresh()
+        if owner._destroyingManagedFlow then return true end
+        local width = math.max(1, label.width)
+        local text = label.content
+        if width == measuredWidth and text == measuredText then return true end
+        local font = fontConfig(label.font, isTitle)
+        local succeeded, count = pcall(
+            function()
+                return font:GetStringLineCount(text, width, false, false, false)
+            end
+        )
+        if not succeeded then return true end
+        measuredWidth, measuredText = width, text
+        if label.maxLines > 0 then count = math.min(count, label.maxLines) end
+        local spacing = lineHeight(font, options)
+        local glyphHeight = (font.maxAscent or spacing) + (font.maxDescent or 0)
+        local height = math.max(isTitle and 28 or 24, (count - 1) * spacing + glyphHeight + 6)
+        -- Cache before resizing: height and scrollbar changes can trigger ONRESIZE again.
+        Layout.resize(owner, label, height)
+        return true
+    end
+    Components.subscribe(label, ui.Hook.ONRESIZE, "prettyui_text_wrap", refresh)
+    refresh()
+    return refresh
 end
 
 function Text.append(owner, value, isTitle)
     local options = textOptions(value)
     options.text = tostring(options.text or "")
+    local autoHeight = options.height == nil and (options.heightAnchor or 0) == 0
     -- Block titles own their row; inline controls belong to the content below.
     options._flowBreakAfter = isTitle and options.inline ~= true
-    if not isTitle and options.height == nil and options.inline ~= true and owner.contentWidth ~= nil then
-        local layout = owner._flowLayout
-        local wrapWidth = options.width
-        if wrapWidth == nil or wrapWidth <= 0 then
-            wrapWidth = owner.contentWidth - layout.paddingLeft - layout.paddingRight
-        end
-        wrapWidth = math.max(1, wrapWidth)
-        local font = fontConfig(options.font, false)
-        local succeeded, lineCount = pcall(function()
-            return font:GetStringLineCount(options.text, wrapWidth, false, false, false)
-        end)
-        if succeeded then options.height = math.max(24, lineCount * lineHeight(font, options) + 6) end
-    end
     if options.width == nil and (not isTitle or options.inline == true) then
         local font = fontConfig(options.font, isTitle)
         local succeeded, width = pcall(function() return font:GetStringWidth(options.text, false) end)
@@ -110,7 +120,9 @@ function Text.append(owner, value, isTitle)
         gap = isTitle and TITLE_GAP or BODY_GAP,
         marginTop = isTitle and TITLE_MARGIN_TOP or 0,
     })
-    return Layout.manage(owner, create(owner.content, options, isTitle), options)
+    local label = Layout.manage(owner, create(owner.content, options, isTitle), options)
+    if autoHeight then options._remeasure = bindWrapping(owner, label, options, isTitle) end
+    return label
 end
 
 function Text.new(parent, options)

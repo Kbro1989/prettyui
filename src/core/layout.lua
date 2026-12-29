@@ -1,3 +1,4 @@
+local Components = require("src/core/components")
 local Layout = {}
 
 local DEFAULT_PADDING = 14
@@ -8,7 +9,9 @@ local DEFAULT_ROW_GAP = 8
 local function copyOptions(value)
     local copy = {}
     if type(value) == "table" then
-        for key, option in pairs(value) do copy[key] = option end
+        for key, option in pairs(value) do
+            copy[key] = option
+        end
     end
     return copy
 end
@@ -17,6 +20,14 @@ local function finalizeRow(layout)
     if layout.row == nil then return end
     layout.nextY = layout.row.y + layout.row.height + layout.row.gap
     layout.row = nil
+end
+
+-- makes components with manually specified y positions occupy height in the layout.
+local function stackBelowPositioned(layout, y, height, gap)
+    if not layout.stackBelowPositioned then return end
+    finalizeRow(layout)
+    layout.nextY = math.max(layout.nextY, y + height + gap)
+    layout.hasItems = true
 end
 
 local function growContent(owner, bottom)
@@ -37,6 +48,7 @@ function Layout.configure(owner, options)
         paddingBottom = options.paddingBottom or options.padding or DEFAULT_PADDING,
         columnGap = options.columnGap or DEFAULT_COLUMN_GAP,
         rowGap = options.rowGap or DEFAULT_ROW_GAP,
+        stackBelowPositioned = options.stackBelowPositioned == true,
         row = nil,
         hasItems = false,
         minimumContentHeight = owner.contentHeight or 0,
@@ -44,26 +56,14 @@ function Layout.configure(owner, options)
     owner._managedFlowEntries = {}
 end
 
-function Layout.place(owner, value, defaults)
-    defaults = defaults or {}
-    if owner._flowLayout == nil then Layout.configure(owner) end
-
-    local layout = owner._flowLayout
-    local options = copyOptions(value)
-    if options._onScrollWheel == nil then options._onScrollWheel = owner._onScrollWheel end
-    if options._scrollController == nil then options._scrollController = owner._scroll end
-    local width = options._flowWidth or options.width or options.size or defaults.width or 0
-    local height = options.height or options.size or defaults.height or 0
-    local gap = options.marginBottom
-    if gap == nil then gap = defaults.gap or layout.rowGap end
-    options._flowGap = gap
-
+local function placePosition(layout, options, width, height, gap, defaults)
     local absolute = options.absolute == true or options.y ~= nil
     options._flowAbsolute = absolute
     options._flowExplicitX = options.x ~= nil
     if absolute then
         options.x = options.x or layout.paddingLeft
         options.y = options.y or layout.nextY
+        stackBelowPositioned(layout, options.y, height, gap)
     elseif options.inline == true and layout.row ~= nil then
         options.x = options.x or layout.row.nextX
         options.y = layout.row.y + (options.offsetY or 0)
@@ -87,23 +87,44 @@ function Layout.place(owner, value, defaults)
         }
         layout.hasItems = true
     end
+    return absolute
+end
 
-    if options.width == nil then
-        if defaults.fillWidth == true then
-            options.width = -(layout.paddingLeft + layout.paddingRight)
-            options.widthAnchor = options.widthAnchor == nil and 1.0 or options.widthAnchor
-            options._flowFillWidth = options.inline == true and options.widthAnchor == 1.0
-            if options._flowFillWidth then
-                options.width = -(options.x + layout.paddingRight)
-                if not absolute and owner.contentWidth ~= nil then
-                    layout.row.nextX = options.x + math.max(0, owner.contentWidth + options.width) +
-                        (options.columnGap or layout.columnGap)
-                end
-            end
-        else
-            options.width = width
-        end
+local function placeWidth(owner, options, defaults, layout, absolute, width)
+    if options.width ~= nil then return end
+    if defaults.fillWidth ~= true then
+        options.width = width
+        return
     end
+    options.width = -(layout.paddingLeft + layout.paddingRight)
+    options.widthAnchor = options.widthAnchor == nil and 1.0 or options.widthAnchor
+    options._flowFillWidth = options.inline == true and options.widthAnchor == 1.0
+    if options._flowFillWidth then
+        options.width = -(options.x + layout.paddingRight)
+    end
+    if options._flowFillWidth and not absolute and owner.contentWidth ~= nil then
+        layout.row.nextX = options.x
+            + math.max(0, owner.contentWidth + options.width)
+            + (options.columnGap or layout.columnGap)
+    end
+end
+
+function Layout.place(owner, value, defaults)
+    defaults = defaults or {}
+    if owner._flowLayout == nil then Layout.configure(owner) end
+
+    local layout = owner._flowLayout
+    local options = copyOptions(value)
+    if options._onScrollWheel == nil then options._onScrollWheel = owner._onScrollWheel end
+    if options._scrollController == nil then options._scrollController = owner._scroll end
+    local width = options._flowWidth or options.width or options.size or defaults.width or 0
+    local height = options.height or options.size or defaults.height or 0
+    local gap = options.marginBottom
+    if gap == nil then gap = defaults.gap or layout.rowGap end
+    options._flowGap = gap
+
+    local absolute = placePosition(layout, options, width, height, gap, defaults)
+    placeWidth(owner, options, defaults, layout, absolute, width)
     if options.height == nil then options.height = height end
 
     if options._flowBreakAfter and not absolute then finalizeRow(layout) end
@@ -117,10 +138,14 @@ function Layout.manage(owner, component, placement)
     -- Component:Destroy() removes the native UI object, but the flow layout also
     -- needs to forget its row. Decorate managed Lua components so callers do not
     -- need a separate layout cleanup operation.
-    if type(component) == "table" and type(component.Destroy) == "function" then
+    if type(component) == "table" and component.root ~= nil and type(component.Destroy) == "function" then
         local destroy = component.Destroy
         component.Destroy = function(self, ...)
-            if owner._destroyingManagedFlow ~= true then Layout.remove(owner, self) end
+            local ok, failure = pcall(Layout.remove, owner, self)
+            if not ok then
+                pcall(destroy, self, ...)
+                error(failure, 0)
+            end
             return destroy(self, ...)
         end
     end
@@ -138,7 +163,12 @@ function Layout.track(owner, component, placement)
 end
 
 local function componentRoot(component)
-    return component and (component.root or component) or nil
+    return component and (type(component) == "table" and component.root or component) or nil
+end
+
+local function flowHeight(root, placement)
+    if (placement.heightAnchor or 0) ~= 0 then return placement.height or 0 end
+    return root.height or placement.height or 0
 end
 
 local function setFlowPosition(owner, root, placement, x, y)
@@ -161,19 +191,20 @@ local function reflow(owner)
         local root = componentRoot(entry.component)
         local placement = entry.placement
         if root ~= nil then
-            local height = root.height or placement.height or 0
+            local height = flowHeight(root, placement)
             local gap = placement._flowGap or layout.rowGap
 
             if placement._flowAbsolute == true then
-                contentBottom = math.max(contentBottom, (root.y or placement.y or 0) + height)
+                local y = root.y or placement.y or 0
+                contentBottom = math.max(contentBottom, y + height)
+                stackBelowPositioned(layout, y, height, gap)
             elseif placement.inline == true and layout.row ~= nil then
                 local x = placement._flowExplicitX and placement.x or layout.row.nextX
                 local y = layout.row.y + (placement.offsetY or 0)
                 local width = setFlowPosition(owner, root, placement, x, y)
                 layout.row.height = math.max(layout.row.height, (placement.offsetY or 0) + height)
                 layout.row.gap = math.max(layout.row.gap, gap)
-                layout.row.nextX = x + math.max(0, width) +
-                    (placement.columnGap or layout.columnGap)
+                layout.row.nextX = x + math.max(0, width) + (placement.columnGap or layout.columnGap)
                 contentBottom = math.max(contentBottom, y + height)
             else
                 finalizeRow(layout)
@@ -185,8 +216,7 @@ local function reflow(owner)
                     y = y,
                     height = height,
                     gap = gap,
-                    nextX = x + math.max(0, width) +
-                        (placement.columnGap or layout.columnGap),
+                    nextX = x + math.max(0, width) + (placement.columnGap or layout.columnGap),
                 }
                 layout.hasItems = true
                 contentBottom = math.max(contentBottom, y + height)
@@ -198,10 +228,7 @@ local function reflow(owner)
     end
 
     if owner.SetContentHeight then
-        owner:SetContentHeight(math.max(
-            layout.minimumContentHeight,
-            contentBottom + layout.paddingBottom
-        ))
+        owner:SetContentHeight(math.max(layout.minimumContentHeight, contentBottom + layout.paddingBottom))
     end
 end
 
@@ -215,7 +242,9 @@ function Layout.remove(owner, component)
         end
     end
 
-    if removed and ui.Interfaces:GetInterface(owner.interfaceID) ~= nil then reflow(owner) end
+    if removed and owner._destroyingManagedFlow ~= true and ui.Interfaces:GetInterface(owner.interfaceID) ~= nil then
+        reflow(owner)
+    end
     return removed
 end
 
@@ -223,6 +252,16 @@ local function refreshRowBackgrounds(owner)
     if type(owner.RefreshRowBackgrounds) == "function" then
         owner:RefreshRowBackgrounds()
     end
+end
+
+function Layout.refresh(owner)
+    for _, entry in ipairs(owner._managedFlowEntries or {}) do
+        if entry.placement._remeasure then entry.placement._remeasure() end
+        local component = entry.component
+        if type(component) == "table" and component.RefreshLayout then component:RefreshLayout() end
+    end
+    reflow(owner)
+    refreshRowBackgrounds(owner)
 end
 
 function Layout.resize(owner, component, height)
@@ -242,24 +281,25 @@ function Layout.resizeRect(owner, component, x, y, width, height)
     local root = componentRoot(component)
     if root == nil then return end
     local dy = y - root.y
+    local widthChanged = width ~= root.width
     local hasRow = false
     for _, entry in ipairs(owner._managedFlowEntries or {}) do
         if entry.component == component then
             local placement = entry.placement
-            if not placement._flowAbsolute then
-                if placement.inline and hasRow then
-                    placement.offsetY = (placement.offsetY or 0) + dy
-                else
-                    placement._flowMarginTop = (placement._flowMarginTop or 0) + dy
-                end
+            if not placement._flowAbsolute and placement.inline and hasRow then
+                placement.offsetY = (placement.offsetY or 0) + dy
+            elseif not placement._flowAbsolute then
+                placement._flowMarginTop = (placement._flowMarginTop or 0) + dy
             end
             placement.x, placement.y = x, y
             placement.xAnchor, placement.yAnchor = 0, 0
-            placement.width, placement.height = width, height
-            placement.widthAnchor = 0
+            placement.height = height
             placement._flowExplicitX = true
-            placement._flowFillWidth = false
-            placement._flowWidth = nil
+            if widthChanged then
+                placement.width, placement.widthAnchor = width, 0
+                placement._flowFillWidth = false
+                placement._flowWidth = nil
+            end
             break
         end
         if not entry.placement._flowAbsolute then
@@ -267,21 +307,33 @@ function Layout.resizeRect(owner, component, x, y, width, height)
         end
     end
     root:SetPos(x, y)
-    root:SetSize(width, height)
+    if widthChanged then
+        root:SetSize(width, height)
+    else
+        root:SetHeight(height)
+    end
     reflow(owner)
     refreshRowBackgrounds(owner)
 end
 
 function Layout.destroyManaged(owner)
     local entries = owner._managedFlowEntries or {}
-    local loaded = ui.Interfaces:GetInterface(owner.interfaceID) ~= nil
+    local wasDestroying = owner._destroyingManagedFlow
     owner._destroyingManagedFlow = true
-    for index = #entries, 1, -1 do
-        local entry = entries[index]
-        if not entry.native or loaded then entry.component:Destroy() end
+    local first
+    while #entries > 0 do
+        local entry = table.remove(entries)
+        local ok, failure
+        if entry.native then
+            ok, failure = pcall(Components.destroy, entry.component, owner.interfaceID)
+        else
+            ok, failure = pcall(entry.component.Destroy, entry.component)
+        end
+        if not ok and first == nil then first = failure end
     end
-    owner._destroyingManagedFlow = nil
     owner._managedFlowEntries = {}
+    owner._destroyingManagedFlow = wasDestroying
+    if first ~= nil then error(first, 0) end
 end
 
 return Layout

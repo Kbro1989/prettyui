@@ -6,6 +6,7 @@ local SimpleButton = require("src/simple_button")
 local Sprites = require("src/core/sprites")
 local Tooltip = require("src/tooltip")
 local Components = require("src/core/components")
+local Lifetime = require("src/core/component_lifetime")
 
 local ColourPicker = {}
 ColourPicker.__index = ColourPicker
@@ -43,6 +44,10 @@ local FRAME_COLOUR = 0x716B61FF
 local CHECKER_LIGHT = 0xA8A8A8FF
 local CHECKER_DARK = 0x606060FF
 
+local function nativeAvailable(component)
+    return component ~= nil and Lifetime.available(Lifetime.scope(component)) ~= nil
+end
+
 local HUE_COLOURS = {
     0xFF0000FF,
     0xFF00FFFF,
@@ -56,7 +61,9 @@ local HUE_COLOURS = {
 local function copyOptions(options)
     local copy = {}
     if type(options) == "table" then
-        for key, value in pairs(options) do copy[key] = value end
+        for key, value in pairs(options) do
+            copy[key] = value
+        end
     end
     return copy
 end
@@ -133,7 +140,7 @@ function ColourPicker.getSize(options)
     return options.width or size, options.height or size
 end
 
-function ColourPicker.new(parent, options)
+local function buildColourPicker(parent, options)
     options = options or {}
     local self = setmetatable({}, ColourPicker)
     self.parent = parent
@@ -141,18 +148,16 @@ function ColourPicker.new(parent, options)
     self.onChange = options.onChange
     self.disabled = options.disabled == true
     self.alphaSlider = options.alphaSlider == true or options.showAlpha == true
-    self.colour = normaliseColour(
-        options.value or options.colour or options.defaultColour
-    )
+    self.colour = normaliseColour(options.value or options.colour or options.defaultColour)
     self.value = self.colour
     local context = Tooltip.getContext(parent)
-    self.windowParent = options.windowParent or options.overlayParent or
-        (context and context.parent) or parent
+    self.windowParent = options.windowParent or options.overlayParent or (context and context.parent) or parent
     if options.windowParent == nil and options.overlayParent == nil then
         while self.windowParent.parent ~= nil do
             self.windowParent = self.windowParent.parent
         end
     end
+    self.windowParentScope = Lifetime.scope(self.windowParent)
 
     local buttonOptions = copyOptions(options)
     local width, height = ColourPicker.getSize(options)
@@ -164,37 +169,27 @@ function ColourPicker.new(parent, options)
         self:Open()
     end, buttonOptions)
     self.root = self.button.root
+    Tooltip.own(self, self.root, parent)
 
-    if self.button.content then self.button.content:Destroy() end
-    local swatchSize = clamp(
-        math.floor(math.min(width, height) * SWATCH_PROPORTION),
-        2,
-        math.min(width, height) - 6
-    )
+    if self.button.content then Components.destroy(self.button.content, self.button.interfaceID) end
+    local swatchSize = clamp(math.floor(math.min(width, height) * SWATCH_PROPORTION), 2, math.min(width, height) - 6)
     local swatchX = math.floor((width - swatchSize) / 2)
     local swatchY = math.floor((height - swatchSize) / 2)
-    self.swatchFrame = rectangle(
-        self.root, swatchX - 1, swatchY - 1, swatchSize + 2, swatchSize + 2, BLACK
-    )
-    self.swatch = rectangle(
-        self.root, swatchX, swatchY, swatchSize, swatchSize, self.colour
-    )
+    self.swatchFrame = rectangle(self.root, swatchX - 1, swatchY - 1, swatchSize + 2, swatchSize + 2, BLACK)
+    self.swatch = rectangle(self.root, swatchX, swatchY, swatchSize, swatchSize, self.colour)
     self.button.content = self.swatch
     self:SetDisabled(self.disabled)
     return self
 end
 
+function ColourPicker.new(parent, options)
+    return Components.withBatch(parent, function() return buildColourPicker(parent, options) end)
+end
+
 function ColourPicker:_PickerWindowBounds()
-    local minimumHeight = WINDOW_HEIGHT +
-        (self.alphaSlider and ALPHA_LAYOUT_OFFSET or 0)
-    local width = math.max(
-        WINDOW_WIDTH,
-        math.floor(self.options.windowWidth or WINDOW_WIDTH)
-    )
-    local height = math.max(
-        minimumHeight,
-        math.floor(self.options.windowHeight or minimumHeight)
-    )
+    local minimumHeight = WINDOW_HEIGHT + (self.alphaSlider and ALPHA_LAYOUT_OFFSET or 0)
+    local width = math.max(WINDOW_WIDTH, math.floor(self.options.windowWidth or WINDOW_WIDTH))
+    local height = math.max(minimumHeight, math.floor(self.options.windowHeight or minimumHeight))
     local x = self.options.windowX or self.options.pickerX
     local y = self.options.windowY or self.options.pickerY
     if x == nil or y == nil then
@@ -237,10 +232,7 @@ function ColourPicker:_DrawHueSpectrum()
     for index = 1, #HUE_COLOURS - 1 do
         local top = math.floor((index - 1) * FIELD_SIZE / (#HUE_COLOURS - 1))
         local bottom = math.floor(index * FIELD_SIZE / (#HUE_COLOURS - 1))
-        self.hueCanvas:AddGradientV(
-            0, top, HUE_WIDTH, bottom - top,
-            HUE_COLOURS[index], HUE_COLOURS[index + 1]
-        )
+        self.hueCanvas:AddGradientV(0, top, HUE_WIDTH, bottom - top, HUE_COLOURS[index], HUE_COLOURS[index + 1])
     end
 end
 
@@ -249,7 +241,10 @@ function ColourPicker:_DrawColourField()
     for x = 0, FIELD_SIZE - 1 do
         local value = x / (FIELD_SIZE - 1)
         self.fieldCanvas:AddGradientV(
-            x, 0, 1, FIELD_SIZE,
+            x,
+            0,
+            1,
+            FIELD_SIZE,
             hsvColour(self.pendingHue, 1, value, 255),
             hsvColour(self.pendingHue, 0, value, 255)
         )
@@ -261,8 +256,7 @@ function ColourPicker:_DrawAlphaCheckerboard()
     self.alphaCheckerCanvas:Clear()
     for y = 0, ALPHA_HEIGHT - 1, ALPHA_CHECKER_SIZE do
         for x = 0, ALPHA_WIDTH - 1, ALPHA_CHECKER_SIZE do
-            local light = (math.floor(x / ALPHA_CHECKER_SIZE) +
-                math.floor(y / ALPHA_CHECKER_SIZE)) % 2 == 0
+            local light = (math.floor(x / ALPHA_CHECKER_SIZE) + math.floor(y / ALPHA_CHECKER_SIZE)) % 2 == 0
             self.alphaCheckerCanvas:AddRectangle(
                 x,
                 y,
@@ -277,9 +271,7 @@ end
 function ColourPicker:_DrawAlphaSpectrum()
     if self.alphaCanvas == nil then return end
     self.alphaCanvas:Clear()
-    local red, green, blue = hsvToRgb(
-        self.pendingHue, self.pendingSaturation, self.pendingValue
-    )
+    local red, green, blue = hsvToRgb(self.pendingHue, self.pendingSaturation, self.pendingValue)
     self.alphaCanvas:AddGradientH(
         0,
         0,
@@ -291,32 +283,20 @@ function ColourPicker:_DrawAlphaSpectrum()
 end
 
 function ColourPicker:_UpdatePickerVisuals(redrawField, preserveText)
-    self.pendingColour = hsvColour(
-        self.pendingHue, self.pendingSaturation, self.pendingValue, self.pendingAlpha
-    )
+    self.pendingColour = hsvColour(self.pendingHue, self.pendingSaturation, self.pendingValue, self.pendingAlpha)
     if redrawField then self:_DrawColourField() end
 
     local fieldMarkerX = math.floor(self.pendingValue * (FIELD_SIZE - 1) + 0.5)
-    local fieldMarkerY = math.floor(
-        (1 - self.pendingSaturation) * (FIELD_SIZE - 1) + 0.5
-    )
-    self.fieldMarkerHorizontal:SetPos(
-        FIELD_X + fieldMarkerX - math.floor(MARKER_SIZE / 2),
-        FIELD_Y + fieldMarkerY
-    )
-    self.fieldMarkerVertical:SetPos(
-        FIELD_X + fieldMarkerX,
-        FIELD_Y + fieldMarkerY - math.floor(MARKER_SIZE / 2)
-    )
+    local fieldMarkerY = math.floor((1 - self.pendingSaturation) * (FIELD_SIZE - 1) + 0.5)
+    self.fieldMarkerHorizontal:SetPos(FIELD_X + fieldMarkerX - math.floor(MARKER_SIZE / 2), FIELD_Y + fieldMarkerY)
+    self.fieldMarkerVertical:SetPos(FIELD_X + fieldMarkerX, FIELD_Y + fieldMarkerY - math.floor(MARKER_SIZE / 2))
 
     local hueY = math.floor((1 - self.pendingHue) * (FIELD_SIZE - 1) + 0.5)
     self.hueMarkerShadow:SetY(HUE_Y + hueY - 2)
     self.hueMarker:SetY(HUE_Y + hueY - 1)
     if self.alphaSlider then
         self:_DrawAlphaSpectrum()
-        local alphaX = math.floor(
-            self.pendingAlpha / 255 * (ALPHA_WIDTH - 1) + 0.5
-        )
+        local alphaX = math.floor(self.pendingAlpha / 255 * (ALPHA_WIDTH - 1) + 0.5)
         self.alphaMarkerShadow:SetX(ALPHA_X + alphaX - 2)
         self.alphaMarker:SetX(ALPHA_X + alphaX - 1)
     end
@@ -330,8 +310,7 @@ end
 
 function ColourPicker:_SetPendingColour(colour, preserveText)
     local red, green, blue, alpha = unpackColour(colour)
-    self.pendingHue, self.pendingSaturation, self.pendingValue =
-        rgbToHsv(red, green, blue)
+    self.pendingHue, self.pendingSaturation, self.pendingValue = rgbToHsv(red, green, blue)
     self.pendingAlpha = alpha
     self:_UpdatePickerVisuals(true, preserveText)
 end
@@ -345,8 +324,7 @@ end
 
 function ColourPicker:_LayoutValueCaption()
     local root = self.valueField.root
-    local textWidth = config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(
-        self.valueField:GetText(), false)
+    local textWidth = config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(self.valueField:GetText(), false)
     -- Native inputs use their content margin rather than horizontal text alignment.
     local inset = math.max(8, math.floor((root.width - textWidth) / 2))
     root.contentMargin = ui.Margin.new(inset, 3, 8, 0)
@@ -361,7 +339,7 @@ function ColourPicker:_UpdateValueAppearance()
     root.text.rgba = self.valueEditing and WHITE or VALUE_TEXT_COLOUR
     root.caretRGBA = self.valueEditing and WHITE or 0
     root.selectionHighlightRGBA = self.valueEditing and 0x465A66FF or 0
-    self.valueUnderline.hidden = self.valueEditing or not self.valueHovered
+    Components.setHidden(self.valueUnderline, self.valueEditing or not self.valueHovered)
 end
 
 function ColourPicker:_FinishValueEdit(cancel)
@@ -393,8 +371,9 @@ function ColourPicker:_AddValueCaption(picker, y)
             -- Native content notifications can arrive after a newer assignment.
             if text ~= field:GetText() then return end
             if not self.valueEditing then
-                if reason ~= ui.InputFieldActionResult.CONTENT_CHANGE or
-                    text == formatValue(self.pendingColour) then return end
+                if reason ~= ui.InputFieldActionResult.CONTENT_CHANGE or text == formatValue(self.pendingColour) then
+                    return
+                end
                 self:_BeginValueEdit()
             end
             if reason == ui.InputFieldActionResult.SUBMIT_ON_ESCAPE then
@@ -408,8 +387,10 @@ function ColourPicker:_AddValueCaption(picker, y)
             else
                 self:_LayoutValueCaption()
             end
-            if reason == ui.InputFieldActionResult.SUBMIT or
-                reason == ui.InputFieldActionResult.SUBMIT_ON_FOCUS_LOSS then
+            if
+                reason == ui.InputFieldActionResult.SUBMIT
+                or reason == ui.InputFieldActionResult.SUBMIT_ON_FOCUS_LOSS
+            then
                 self:_FinishValueEdit()
             end
         end,
@@ -418,17 +399,17 @@ function ColourPicker:_AddValueCaption(picker, y)
     root.text.alignHorizontal = ui.AlignMode.TOPLEFT
     root.text.alignVertical = ui.AlignMode.CENTRE
     self.valueUnderline = rectangle(picker.content, x, y, 0, 1, VALUE_TEXT_COLOUR)
-    root:Subscribe(ui.Hook.ONMOUSEOVER, function()
+    Components.subscribe(root, ui.Hook.ONMOUSEOVER, "prettyui_control", function()
         self.valueHovered = true
         self:_UpdateValueAppearance()
         return true
     end)
-    root:Subscribe(ui.Hook.ONMOUSELEAVE, function()
+    Components.subscribe(root, ui.Hook.ONMOUSELEAVE, "prettyui_control", function()
         self.valueHovered = false
         self:_UpdateValueAppearance()
         return true
     end)
-    root:Subscribe(ui.Hook.ONCLICK, function()
+    Components.subscribe(root, ui.Hook.ONCLICK, "prettyui_control", function()
         self:_BeginValueEdit()
         return true
     end)
@@ -441,6 +422,10 @@ function ColourPicker:_PickerContentPosition()
 end
 
 function ColourPicker:_PickerLocalMousePosition(layer, x, y)
+    if not nativeAvailable(layer) or not self.pickerWindow or not nativeAvailable(self.pickerWindow.root) then
+        return nil, nil
+    end
+    if (x == nil or y == nil) and not nativeAvailable(self.pickerWindow.content) then return nil, nil end
     local mouse = InterfaceMouse.GetPosition(layer, x, y)
     if mouse == nil then return nil, nil end
     if layer ~= nil and x ~= nil and y ~= nil then return mouse.x, mouse.y end
@@ -451,12 +436,8 @@ end
 function ColourPicker:_UpdateFieldFromMouse(layer, x, y)
     local mouseX, mouseY = self:_PickerLocalMousePosition(layer, x, y)
     if mouseX == nil then return false end
-    self.pendingValue = clamp(
-        (mouseX - FIELD_X) / (FIELD_SIZE - 1), 0, 1
-    )
-    self.pendingSaturation = 1 - clamp(
-        (mouseY - FIELD_Y) / (FIELD_SIZE - 1), 0, 1
-    )
+    self.pendingValue = clamp((mouseX - FIELD_X) / (FIELD_SIZE - 1), 0, 1)
+    self.pendingSaturation = 1 - clamp((mouseY - FIELD_Y) / (FIELD_SIZE - 1), 0, 1)
     self:_UpdatePickerVisuals(false)
     return false
 end
@@ -475,20 +456,18 @@ end
 function ColourPicker:_UpdateAlphaFromMouse(layer, x, y)
     local mouseX = self:_PickerLocalMousePosition(layer, x, y)
     if mouseX == nil then return false end
-    local ratio = clamp(
-        (mouseX - ALPHA_X) / (ALPHA_WIDTH - 1), 0, 1
-    )
+    local ratio = clamp((mouseX - ALPHA_X) / (ALPHA_WIDTH - 1), 0, 1)
     self.pendingAlpha = math.floor(ratio * 255 + 0.5)
     self:_UpdatePickerVisuals(false)
     return false
 end
 
 function ColourPicker:_BeginPickerDrag(kind, layer, x, y)
+    layer = layer or (kind == "hue" and self.hueHit) or (kind == "alpha" and self.alphaHit) or self.fieldHit
+    if not nativeAvailable(layer) then return false end
     self:_FinishValueEdit()
     self.dragTarget = kind
     self.dragCaptureExpanded = false
-    layer = layer or (kind == "hue" and self.hueHit) or
-        (kind == "alpha" and self.alphaHit) or self.fieldHit
     InterfaceMouse.BeginCapture(layer)
     if kind == "hue" then
         self:_UpdateHueFromMouse(layer, x, y)
@@ -502,6 +481,12 @@ end
 
 function ColourPicker:_UpdatePickerDrag(kind, layer, x, y, expandCapture)
     if self.dragTarget ~= kind then return false end
+    if not nativeAvailable(layer) then
+        InterfaceMouse.EndCapture(layer)
+        self.dragTarget = nil
+        self.dragCaptureExpanded = false
+        return false
+    end
     if kind == "hue" then
         self:_UpdateHueFromMouse(layer, x, y)
     elseif kind == "alpha" then
@@ -525,11 +510,15 @@ function ColourPicker:_StopPickerDrag(kind, layer, x, y)
     end
     self.dragCaptureExpanded = false
     InterfaceMouse.EndCapture(layer)
-    self.fieldHit:SetPos(FIELD_X, FIELD_Y)
-    self.fieldHit:SetSize(FIELD_SIZE, FIELD_SIZE)
-    self.hueHit:SetPos(HUE_X, HUE_Y)
-    self.hueHit:SetSize(HUE_WIDTH, FIELD_SIZE)
-    if self.alphaHit then
+    if nativeAvailable(self.fieldHit) then
+        self.fieldHit:SetPos(FIELD_X, FIELD_Y)
+        self.fieldHit:SetSize(FIELD_SIZE, FIELD_SIZE)
+    end
+    if nativeAvailable(self.hueHit) then
+        self.hueHit:SetPos(HUE_X, HUE_Y)
+        self.hueHit:SetSize(HUE_WIDTH, FIELD_SIZE)
+    end
+    if nativeAvailable(self.alphaHit) then
         self.alphaHit:SetPos(ALPHA_X, ALPHA_Y)
         self.alphaHit:SetSize(ALPHA_WIDTH, ALPHA_HEIGHT)
     end
@@ -537,24 +526,52 @@ function ColourPicker:_StopPickerDrag(kind, layer, x, y)
 end
 
 function ColourPicker:_BindPickerDrag(layer, kind)
-    layer:Subscribe(ui.Hook.ONCLICK, function(component, x, y)
-        return self:_BeginPickerDrag(kind, component, x, y)
-    end)
-    layer:Subscribe(ui.Hook.ONHOLD, function(component, x, y)
-        return self:_UpdatePickerDrag(kind, component, x, y)
-    end)
-    layer:Subscribe(ui.Hook.ONDRAG, function(component, x, y)
-        return self:_UpdatePickerDrag(kind, component, x, y)
-    end)
-    layer:Subscribe(ui.Hook.ONRELEASE, function(component, x, y)
-        return self:_StopPickerDrag(kind, component, x, y)
-    end)
-    layer:Subscribe(ui.Hook.ONDRAGCOMPLETE, function(component, _, x, y)
-        return self:_StopPickerDrag(kind, component, x, y)
-    end)
+    Components.subscribe(
+        layer,
+        ui.Hook.ONCLICK,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_BeginPickerDrag(kind, component, x, y)
+        end
+    )
+    Components.subscribe(
+        layer,
+        ui.Hook.ONHOLD,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_UpdatePickerDrag(kind, component, x, y)
+        end
+    )
+    Components.subscribe(
+        layer,
+        ui.Hook.ONDRAG,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_UpdatePickerDrag(kind, component, x, y)
+        end
+    )
+    Components.subscribe(
+        layer,
+        ui.Hook.ONRELEASE,
+        "prettyui_control",
+        function(component, x, y)
+            return self:_StopPickerDrag(kind, component, x, y)
+        end
+    )
+    Components.subscribe(
+        layer,
+        ui.Hook.ONDRAGCOMPLETE,
+        "prettyui_control",
+        function(component, _, x, y)
+            return self:_StopPickerDrag(kind, component, x, y)
+        end
+    )
 end
 
 function ColourPicker:_ClearPickerReferences()
+    InterfaceMouse.EndCapture(self.fieldHit)
+    InterfaceMouse.EndCapture(self.hueHit)
+    InterfaceMouse.EndCapture(self.alphaHit)
     self.dragTarget = nil
     self.dragCaptureExpanded = false
     self.pickerWindow = nil
@@ -581,13 +598,7 @@ function ColourPicker:_ClearPickerReferences()
     self.valueStartColour = nil
 end
 
-function ColourPicker:Open()
-    if self.disabled then return false end
-    if self.pickerWindow and self.pickerWindow.root then
-        self.pickerWindow:Show()
-        return true
-    end
-
+function ColourPicker:_BuildPickerWindow()
     local Window = require("src/window")
     local pickerX, pickerY, pickerWidth, pickerHeight = self:_PickerWindowBounds()
     local pickerYOffset = self:_PickerYOffset()
@@ -633,43 +644,19 @@ function ColourPicker:Open()
         self.alphaCanvas.clickthrough = true
     end
 
-    rectangle(
-        picker.content, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE, FRAME_COLOUR, false
-    )
-    rectangle(
-        picker.content, HUE_X, HUE_Y, HUE_WIDTH, FIELD_SIZE, FRAME_COLOUR, false
-    )
+    rectangle(picker.content, FIELD_X, FIELD_Y, FIELD_SIZE, FIELD_SIZE, FRAME_COLOUR, false)
+    rectangle(picker.content, HUE_X, HUE_Y, HUE_WIDTH, FIELD_SIZE, FRAME_COLOUR, false)
     if self.alphaSlider then
-        rectangle(
-            picker.content,
-            ALPHA_X,
-            ALPHA_Y,
-            ALPHA_WIDTH,
-            ALPHA_HEIGHT,
-            FRAME_COLOUR,
-            false
-        )
+        rectangle(picker.content, ALPHA_X, ALPHA_Y, ALPHA_WIDTH, ALPHA_HEIGHT, FRAME_COLOUR, false)
     end
 
-    self.fieldMarkerHorizontal = rectangle(
-        picker.content, FIELD_X, FIELD_Y, MARKER_SIZE, 1, WHITE
-    )
-    self.fieldMarkerVertical = rectangle(
-        picker.content, FIELD_X, FIELD_Y, 1, MARKER_SIZE, WHITE
-    )
-    self.hueMarkerShadow = rectangle(
-        picker.content, HUE_X - 3, HUE_Y, HUE_WIDTH + 6, 4, BLACK
-    )
-    self.hueMarker = rectangle(
-        picker.content, HUE_X - 3, HUE_Y, HUE_WIDTH + 6, 2, WHITE
-    )
+    self.fieldMarkerHorizontal = rectangle(picker.content, FIELD_X, FIELD_Y, MARKER_SIZE, 1, WHITE)
+    self.fieldMarkerVertical = rectangle(picker.content, FIELD_X, FIELD_Y, 1, MARKER_SIZE, WHITE)
+    self.hueMarkerShadow = rectangle(picker.content, HUE_X - 3, HUE_Y, HUE_WIDTH + 6, 4, BLACK)
+    self.hueMarker = rectangle(picker.content, HUE_X - 3, HUE_Y, HUE_WIDTH + 6, 2, WHITE)
     if self.alphaSlider then
-        self.alphaMarkerShadow = rectangle(
-            picker.content, ALPHA_X, ALPHA_Y - 3, 4, ALPHA_HEIGHT + 6, BLACK
-        )
-        self.alphaMarker = rectangle(
-            picker.content, ALPHA_X, ALPHA_Y - 3, 2, ALPHA_HEIGHT + 6, WHITE
-        )
+        self.alphaMarkerShadow = rectangle(picker.content, ALPHA_X, ALPHA_Y - 3, 4, ALPHA_HEIGHT + 6, BLACK)
+        self.alphaMarker = rectangle(picker.content, ALPHA_X, ALPHA_Y - 3, 2, ALPHA_HEIGHT + 6, WHITE)
     end
 
     self:_AddPreview(picker, PREVIEW_Y + pickerYOffset)
@@ -702,19 +689,48 @@ function ColourPicker:Open()
     return true
 end
 
+function ColourPicker:Open()
+    if self.disabled then return false end
+    if not nativeAvailable(self.root) then
+        self:Destroy()
+        return false
+    end
+    if Lifetime.available(self.windowParentScope) == nil then
+        if self.pickerWindow then
+            local picker = self.pickerWindow
+            self:_ClearPickerReferences()
+            picker:Destroy()
+        end
+        return false
+    end
+    if self.pickerWindow then
+        local picker = self.pickerWindow
+        if nativeAvailable(picker.root) then
+            picker:Show()
+            return true
+        end
+        self:_ClearPickerReferences()
+        picker:Destroy()
+    end
+    local ok, result = pcall(Components.withBatch, self.windowParent, function() return self:_BuildPickerWindow() end)
+    if not ok then
+        self:_ClearPickerReferences()
+        error(result, 0)
+    end
+    return result
+end
+
 function ColourPicker:_AddPreview(picker, y)
-    self.previewButton = picker:AddSimpleButton(
-        Sprites.CLOSE,
-        nil,
-        {
-            absolute = true,
-            x = math.floor((picker.content.width - PREVIEW_BUTTON_SIZE) / 2),
-            y = y,
-            width = PREVIEW_BUTTON_SIZE,
-            height = PREVIEW_BUTTON_SIZE,
-        }
-    )
-    if self.previewButton.content then self.previewButton.content:Destroy() end
+    self.previewButton = picker:AddSimpleButton(Sprites.CLOSE, nil, {
+        absolute = true,
+        x = math.floor((picker.content.width - PREVIEW_BUTTON_SIZE) / 2),
+        y = y,
+        width = PREVIEW_BUTTON_SIZE,
+        height = PREVIEW_BUTTON_SIZE,
+    })
+    if self.previewButton.content then
+        Components.destroy(self.previewButton.content, self.previewButton.interfaceID)
+    end
     local previewInset = math.floor((PREVIEW_BUTTON_SIZE - PREVIEW_SWATCH_SIZE) / 2)
     self.preview = rectangle(
         self.previewButton.root,
@@ -726,10 +742,10 @@ function ColourPicker:_AddPreview(picker, y)
     )
     self.previewButton.content = self.preview
     self.previewButton:SetHoverCursor(nil)
-    self.previewButton.root:Unsubscribe(ui.Hook.ONMOUSEOVER)
-    self.previewButton.root:Unsubscribe(ui.Hook.ONMOUSELEAVE)
-    self.previewButton.root:Unsubscribe(ui.Hook.ONCLICK)
-    self.previewButton.root:Unsubscribe(ui.Hook.ONRELEASE)
+    Components.unsubscribe(self.previewButton.root, ui.Hook.ONMOUSEOVER, "prettyui_control")
+    Components.unsubscribe(self.previewButton.root, ui.Hook.ONMOUSELEAVE, "prettyui_control")
+    Components.unsubscribe(self.previewButton.root, ui.Hook.ONCLICK, "prettyui_control")
+    Components.unsubscribe(self.previewButton.root, ui.Hook.ONRELEASE, "prettyui_control")
     self.previewButton.root.clickthrough = true
 end
 
@@ -762,11 +778,11 @@ function ColourPicker:SetValue(colour, notify)
     local changed = colour ~= self.colour
     self.colour = colour
     self.value = colour
-    if self.swatch then
+    if nativeAvailable(self.swatch) then
         self.swatch.rgba = colour
         self.swatch:MoveToFront()
     end
-    if self.pickerWindow and self.pickerWindow.root then
+    if self.pickerWindow and nativeAvailable(self.pickerWindow.root) then
         self:_FinishValueEdit()
         self:_SetPendingColour(colour)
     end
@@ -779,26 +795,42 @@ ColourPicker.SetColour = ColourPicker.SetValue
 
 function ColourPicker:SetDisabled(disabled)
     self.disabled = disabled == true
-    self.button:SetDisabled(self.disabled)
+    if self.button and nativeAvailable(self.root) then self.button:SetDisabled(self.disabled) end
 end
 
 function ColourPicker:Close()
-    if self.pickerWindow then self.pickerWindow:Close() end
+    if not self.pickerWindow then return end
+    local picker = self.pickerWindow
+    if nativeAvailable(picker.root) then
+        picker:Close()
+    else
+        self:_ClearPickerReferences()
+        picker:Destroy()
+    end
 end
 
 function ColourPicker:Destroy()
-    if self.pickerWindow then
-        self.pickerWindow:Destroy()
-        self:_ClearPickerReferences()
+    Tooltip.releaseOwner(self)
+    local picker = self.pickerWindow
+    local button = self.button
+    self:_ClearPickerReferences()
+    self.button = nil
+    local firstError
+    if picker then
+        local ok, err = pcall(picker.Destroy, picker)
+        if not ok then firstError = err end
     end
-    if self.button then
-        self.button:Destroy()
-        self.button = nil
+    if button then
+        local ok, err = pcall(button.Destroy, button)
+        if not ok and firstError == nil then firstError = err end
     end
     self.root = nil
     self.parent = nil
     self.windowParent = nil
+    self.windowParentScope = nil
+    self.options = nil
     self.onChange = nil
+    if firstError ~= nil then error(firstError, 0) end
 end
 
 return ColourPicker

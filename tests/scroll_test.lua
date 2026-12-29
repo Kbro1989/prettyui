@@ -64,13 +64,14 @@ local function component(parent, kind, categoryID, dynamicID)
         self.scrollX, self.scrollY = x, y
     end
     function result:Subscribe(hook, name, callback)
-        self.subscriptions[hook] = callback or name
+        self.subscriptions[hook] = self.subscriptions[hook] or {}
+        self.subscriptions[hook][name] = callback
     end
-    function result:Unsubscribe(hook)
-        self.subscriptions[hook] = nil
+    function result:Unsubscribe(hook, name)
+        if self.subscriptions[hook] then self.subscriptions[hook][name] = nil end
     end
-    function result:MoveToFront() end
-    function result:MoveToBack() end
+    function result.MoveToFront() end
+    function result.MoveToBack() end
     function result:Destroy() self.destroyed = true end
     if parent then
         parent.children = parent.children or {}
@@ -80,9 +81,11 @@ local function component(parent, kind, categoryID, dynamicID)
 end
 
 local function factory(kind)
-    return { new = function(parent, categoryID, dynamicID)
-        return component(parent, kind, categoryID, dynamicID)
-    end }
+    return {
+        new = function(parent, categoryID, dynamicID)
+            return component(parent, kind, categoryID, dynamicID)
+        end,
+    }
 end
 
 local function inputField(parent, categoryID, dynamicID)
@@ -204,12 +207,12 @@ anchor:SetPos(0, 5)
 scroll:ScrollToChild(anchor)
 expect(scroll.scrollY, 0, "scroll-to-child clamps anchors near the start of the content")
 
-local handled = scroll.content.subscriptions[ui.Hook.ONSCROLLWHEEL](scroll.content, 1)
+local handled = scroll.content.subscriptions[ui.Hook.ONSCROLLWHEEL].prettyui_control(scroll.content, 1)
 expect(handled, false, "wheel input is consumed while scrolling")
 expect(scroll.scrollY, 32, "wheel input advances by the configured step")
 
 scroll:SetScrollPosition(0)
-scroll.content.subscriptions[ui.Hook.ONSCROLLWHEEL](scroll.content, -1)
+scroll.content.subscriptions[ui.Hook.ONSCROLLWHEEL].prettyui_control(scroll.content, -1)
 expect(forwarded, 1, "wheel input forwards to a parent at the scroll boundary")
 
 scroll:SetScrollable(false)
@@ -245,8 +248,9 @@ for index = 1, 5 do
 end
 expect(window.scrollbarVisible, true, "flow layout overflow reveals the window bar")
 local removedY = rows[2].y
-rows[2]:Destroy()
-expect(rows[3].y, removedY, "destroying text reclaims its flow row")
+require("src/core/layout").remove(window, rows[2])
+require("src/core/components").destroy(rows[2], window.interfaceID)
+expect(rows[3].y, removedY, "removing native text reclaims its flow row")
 expect(#window._managedFlowEntries, 4, "destroyed text leaves the flow registry")
 local replacement = window:AddText({ text = "Replacement", height = 30 })
 expect(replacement.y, rows[5].y + rows[5].height + 2, "new text follows the reflowed rows")
@@ -272,10 +276,10 @@ rawMousePosition = {
     x = thumbDrag.x + clickX,
     y = thumbDrag.y + clickY,
 }
-thumbDrag.subscriptions[ui.Hook.ONCLICK](thumbDrag, clickX, clickY)
+thumbDrag.subscriptions[ui.Hook.ONCLICK].prettyui_control(thumbDrag, clickX, clickY)
 expect(thumbDrag.width, 16, "thumb capture stays local until the first hold")
 local scrollPositionUpdates = window._scroll.viewport.scrollPositionUpdates
-thumbDrag.subscriptions[ui.Hook.ONHOLD](thumbDrag, clickX, clickY)
+thumbDrag.subscriptions[ui.Hook.ONHOLD].prettyui_control(thumbDrag, clickX, clickY)
 expect(thumbDrag.width, parent.width, "first hold expands the thumb capture")
 expect(window.scrollY, 0, "capture expansion does not rewind or advance scrolling")
 expect(
@@ -288,37 +292,22 @@ rawMousePosition = {
     x = rawMousePosition.x,
     y = rawMousePosition.y + 40,
 }
-thumbDrag.subscriptions[ui.Hook.ONHOLD](
-    thumbDrag,
-    rawMousePosition.x,
-    rawMousePosition.y
-)
-expect(
-    thumbDrag.width,
-    parent.width,
-    "window overlay synchronization preserves the expanded thumb capture"
-)
+thumbDrag.subscriptions[ui.Hook.ONHOLD].prettyui_control(thumbDrag, rawMousePosition.x, rawMousePosition.y)
+expect(thumbDrag.width, parent.width, "window overlay synchronization preserves the expanded thumb capture")
 local draggedScrollY = window.scrollY
 expect(draggedScrollY > 0, true, "thumb hold advances the scroll position")
 local dragStartHandler = thumbDrag.subscriptions[ui.Hook.ONDRAG]
+    and thumbDrag.subscriptions[ui.Hook.ONDRAG].prettyui_control
 if dragStartHandler then dragStartHandler(thumbDrag, clickX, clickY) end
-expect(
-    window.scrollY,
-    draggedScrollY,
-    "drag-start coordinates do not rewind an active thumb drag"
-)
+expect(window.scrollY, draggedScrollY, "drag-start coordinates do not rewind an active thumb drag")
 scrollPositionUpdates = window._scroll.viewport.scrollPositionUpdates
-thumbDrag.subscriptions[ui.Hook.ONHOLD](
-    thumbDrag,
-    rawMousePosition.x,
-    rawMousePosition.y
-)
+thumbDrag.subscriptions[ui.Hook.ONHOLD].prettyui_control(thumbDrag, rawMousePosition.x, rawMousePosition.y)
 expect(
     window._scroll.viewport.scrollPositionUpdates,
     scrollPositionUpdates,
     "a stationary scrollbar drag skips duplicate native scroll writes"
 )
-thumbDrag.subscriptions[ui.Hook.ONRELEASE]()
+thumbDrag.subscriptions[ui.Hook.ONRELEASE].prettyui_control()
 expect(thumbDrag.width, 16, "thumb capture returns to the visual thumb after release")
 
 local fixedWindow = Window.new(parent, {
@@ -336,12 +325,20 @@ fixedWindow:Destroy()
 local Panel = require("src/panel")
 local panelTargets = {}
 local fakePanel = {
-    dock = { scroll = { ScrollToChild = function(_, child, offset)
-        panelTargets.dock, panelTargets.dockOffset = child, offset
-    end } },
-    overlay = { scroll = { ScrollToChild = function(_, child, offset)
-        panelTargets.overlay, panelTargets.overlayOffset = child, offset
-    end } },
+    dock = {
+        scroll = {
+            ScrollToChild = function(_, child, offset)
+                panelTargets.dock, panelTargets.dockOffset = child, offset
+            end,
+        },
+    },
+    overlay = {
+        scroll = {
+            ScrollToChild = function(_, child, offset)
+                panelTargets.overlay, panelTargets.overlayOffset = child, offset
+            end,
+        },
+    },
 }
 local pairedChild = { dock = {}, overlay = {} }
 Panel.ScrollToChild(fakePanel, pairedChild, 9)
@@ -355,10 +352,7 @@ local trackerWindow = Window.new(parent, {
     width = 600,
     height = 600,
 })
-local trackerTabs = trackerWindow:AddTabs(
-    { "General", "Debug" },
-    { height = -20, heightAnchor = 1.0 }
-)
+local trackerTabs = trackerWindow:AddTabs({ "General", "Debug" }, { height = -20, heightAnchor = 1.0 })
 local generalPage = trackerTabs:GetPage(1)
 expect(
     trackerTabs.root.height,
@@ -373,11 +367,7 @@ for index = 1, 13 do
         marginBottom = 8,
     })
 end
-expect(
-    generalPage.scrollbarVisible,
-    true,
-    "tab page scrolling starts when tracker rows exceed the visible page"
-)
+expect(generalPage.scrollbarVisible, true, "tab page scrolling starts when tracker rows exceed the visible page")
 generalPage:SetScrollPosition(10000)
 local addRow = generalPage._managedFlowEntries[#generalPage._managedFlowEntries].component
 expect(
@@ -392,9 +382,13 @@ local clippingTabs = clippingWindow:AddTabs({ "NPCs", "Objects" }, { height = 26
 local clippingPage = clippingTabs:GetPage(1)
 local inputChanges = 0
 local tabField = clippingPage:AddTextField({
-    text = "26773, 31635", y = 40, width = 120,
-    colour = 0x12345680, placeholderColour = 0x23456760,
-    caretColour = 0x34567840, selectionColour = 0x45678920,
+    text = "26773, 31635",
+    y = 40,
+    width = 120,
+    colour = 0x12345680,
+    placeholderColour = 0x23456760,
+    caretColour = 0x34567840,
+    selectionColour = 0x45678920,
     onChange = function() inputChanges = inputChanges + 1 end,
 })
 tabField.root.errorCaretRGBA = 0x56789A80
@@ -478,18 +472,29 @@ local following = inlinePanel:AddText("Next row")
 local function checkInlineLayout()
     for _, side in ipairs({ "dock", "overlay" }) do
         local heading, boxes = title[side], checks[side]
-        expect(boxes.root.y >= heading.y + heading.height + 8, true,
-            side .. " inline checkboxes start below the title and its gap")
-        expect(boxes.items[1].row.y, boxes.items[2].row.y,
-            side .. " checkbox choices still share one row")
+        expect(
+            boxes.root.y >= heading.y + heading.height + 8,
+            true,
+            side .. " inline checkboxes start below the title and its gap"
+        )
+        expect(boxes.items[1].row.y, boxes.items[2].row.y, side .. " checkbox choices still share one row")
         local text, input = label[side], field[side].root
         expect(input.y, text.y, side .. " inline text field shares the label row")
-        expect(input.x, text.x + font:GetStringWidth(text.content) + 4 + 8,
-            side .. " inline text field follows the rendered label")
-        expect(input.x + input.width, text.parent.width - 14,
-            side .. " default inline field fills only the remaining row width")
-        expect(following[side].y >= input.y + input.height + 8, true,
-            side .. " following text clears the taller inline field")
+        expect(
+            input.x,
+            text.x + font:GetStringWidth(text.content) + 4 + 8,
+            side .. " inline text field follows the rendered label"
+        )
+        expect(
+            input.x + input.width,
+            text.parent.width - 14,
+            side .. " default inline field fills only the remaining row width"
+        )
+        expect(
+            following[side].y >= input.y + input.height + 8,
+            true,
+            side .. " following text clears the taller inline field"
+        )
     end
 end
 checkInlineLayout()
@@ -498,36 +503,42 @@ checkInlineLayout()
 
 local fixedLabel = inlinePanel:AddText({ text = "Fixed:", width = 110 })
 local fixedField = inlinePanel:AddTextField({ inline = true, width = 100 })
-expect(fixedField.dock.root.x, fixedLabel.dock.x + 110 + 8,
-    "explicit label width takes precedence over measured text")
+expect(fixedField.dock.root.x, fixedLabel.dock.x + 110 + 8, "explicit label width takes precedence over measured text")
 following:Destroy()
-expect(fixedField.dock.root.x, fixedLabel.dock.x + 110 + 8,
-    "explicit label width is preserved during reflow")
+expect(fixedField.dock.root.x, fixedLabel.dock.x + 110 + 8, "explicit label width is preserved during reflow")
 checks:Destroy()
 label:Destroy()
 expect(field.dock.root.x, 14, "removing the label moves its field to the row start")
-expect(field.dock.root.x + field.dock.root.width, dockView.content.width - 14,
-    "removing the label expands the field to the remaining content width")
+expect(
+    field.dock.root.x + field.dock.root.width,
+    dockView.content.width - 14,
+    "removing the label expands the field to the remaining content width"
+)
 dockView:Destroy()
 overlayView:Destroy()
 
 -- Logout arrives after native interfaces are gone. Retained handles deliberately
 -- reject every read/write so this exercises the unsafe path, not tolerant mocks.
 local callbacks = {}
-Event = { Logic = {
-    Subscribe = function(key, callback) callbacks[key] = callback end,
-    Unsubscribe = function(key) callbacks[key] = nil end,
-} }
+Event = {
+    Logic = {
+        Subscribe = function(key, callback) callbacks[key] = callback end,
+        Unsubscribe = function(key) callbacks[key] = nil end,
+    },
+}
 Keyboard = { IsAvailable = function() return false end }
 config.Cursor.CURSOR_OPEN = { id = 1 }
 package.loaded["src/core/sprites"].CONTENT_FRAME = {}
 package.loaded["src/core/sprites"].HUD_WINDOW = {}
 package.loaded["src/core/sprites"].SPRITE_BUTTONS = {
-    POPOUT = { neutral = 1 }, DOCK = { neutral = 1 },
+    POPOUT = { neutral = 1 },
+    DOCK = { neutral = 1 },
 }
 local closed = 0
 local logoutWindow = Window.new(parent, {
-    title = "Logout", width = 400, height = 300,
+    title = "Logout",
+    width = 400,
+    height = 300,
     rowBackgroundColours = { 0x24211EFF },
     onClose = function() closed = closed + 1 end,
 })

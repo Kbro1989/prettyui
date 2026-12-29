@@ -15,8 +15,15 @@ end
 local function host(interfaceID)
     nextStaticID = nextStaticID + 1
     local static = {
-        interfaceID = interfaceID, staticID = nextStaticID, categoryID = -1, dynamicID = -1,
-        width = 1000, height = 800, children = {}, registry = {}, virtual = {},
+        interfaceID = interfaceID,
+        staticID = nextStaticID,
+        categoryID = -1,
+        dynamicID = -1,
+        width = 1000,
+        height = 800,
+        children = {},
+        registry = {},
+        virtual = {},
         subscriptions = {},
     }
     loaded[interfaceID] = static
@@ -37,15 +44,16 @@ local function host(interfaceID)
         end
     end
     function static:Subscribe(hook, name, callback)
-        self.subscriptions[hook] = callback or name
+        self.subscriptions[hook] = self.subscriptions[hook] or {}
+        self.subscriptions[hook][name] = callback
     end
-    function static:Unsubscribe(hook) self.subscriptions[hook] = nil end
+    function static:Unsubscribe(hook, name) self.subscriptions[hook][name] = nil end
     return static
 end
 
 local function component(parent, categoryID, dynamicID, kind)
     constructed = constructed + 1
-    local static = parent.parentStatic or parent
+    local static = parent.categoryID == -1 and parent or parent.parentStatic or parent
     if static.rejectExplicitStatic and parent == static and categoryID ~= nil then
         error("categorized constructor on static parent", 0)
     end
@@ -56,22 +64,38 @@ local function component(parent, categoryID, dynamicID, kind)
             dynamic = dynamic + 1
         end
     end
-    assert(category >= 0 and category <= 234 and dynamic >= 0 and
-        dynamic <= (category == 0 and 4095 or 234), "native ID capacity exceeded")
+    assert(
+        category >= 0 and category <= 234 and dynamic >= 0 and dynamic <= (category == 0 and 4095 or 234),
+        "native ID capacity exceeded"
+    )
     local key = pair(category, dynamic)
     assert(not static.registry[key] and not static.virtual[key], "native ID collision: " .. key)
     local result = {
-        parent = parent, parentStatic = static, interfaceID = static.interfaceID,
-        categoryID = category, dynamicID = dynamic, kind = kind,
-        children = {}, subscriptions = {}, x = 0, y = 0, width = 0, height = 0,
-        hidden = false, cursorConfig = {}, text = {},
+        parent = parent,
+        parentStatic = static,
+        interfaceID = static.interfaceID,
+        categoryID = category,
+        dynamicID = dynamic,
+        kind = kind,
+        staticID = static.staticID,
+        children = {},
+        subscriptions = {},
+        x = 0,
+        y = 0,
+        width = 0,
+        height = 0,
+        hidden = false,
+        cursorConfig = {},
+        text = {},
         opConfig = { ClearOpCursors = function() end, SetOpCursor = function() end },
     }
     static.registry[key] = result
     parent.children[#parent.children + 1] = result
-    function result:IterateDynamicComponents(callback)
-        for _, child in ipairs(self.children) do
-            if not child.destroyed and callback(child, not child.hidden) then return end
+    if kind == "layer" then
+        function result:IterateDynamicComponents(callback)
+            for _, child in ipairs(self.children) do
+                if not child.destroyed and callback(child, not child.hidden) then return end
+            end
         end
     end
     function result:SetPos(x, y, xAnchor, yAnchor)
@@ -87,15 +111,22 @@ local function component(parent, categoryID, dynamicID, kind)
     function result:SetScrollSize(width, height)
         self.scrollWidth, self.scrollHeight = width, height
     end
-    function result:SetScrollPos(x, y) self.scrollX, self.scrollY = x, y end
-    function result:Subscribe(hook, name, callback) self.subscriptions[hook] = callback or name end
-    function result:Unsubscribe(hook) self.subscriptions[hook] = nil end
-    function result:MoveToFront() end
-    function result:MoveToBack() end
+    function result:SetScrollPos(x, y)
+        self.scrollX, self.scrollY = x, y
+    end
+    function result:Subscribe(hook, name, callback)
+        self.subscriptions[hook] = self.subscriptions[hook] or {}
+        self.subscriptions[hook][name] = callback
+    end
+    function result:Unsubscribe(hook, name) self.subscriptions[hook][name] = nil end
+    function result.MoveToFront() end
+    function result.MoveToBack() end
     function result:SetAssociatedObject(objectID) self.associatedObject = objectID end
     function result:Destroy()
         if self.destroyed then return end
-        for _, child in ipairs(self.children) do child:Destroy() end
+        for _, child in ipairs(self.children) do
+            child:Destroy()
+        end
         self.destroyed = true
         if static.registry[key] == self then static.registry[key] = nil end
     end
@@ -103,22 +134,31 @@ local function component(parent, categoryID, dynamicID, kind)
 end
 
 local function factory(kind)
-    return { new = function(parent, category, dynamic)
-        return component(parent, category, dynamic, kind)
-    end }
+    return {
+        new = function(parent, category, dynamic)
+            return component(parent, category, dynamic, kind)
+        end,
+    }
 end
 local function namespace()
-    return setmetatable({}, { __index = function(table_, field)
-        local value = 1
-        rawset(table_, field, value)
-        return value
-    end })
+    return setmetatable({}, {
+        __index = function(table_, field)
+            local value = 1
+            rawset(table_, field, value)
+            return value
+        end,
+    })
 end
 local enum = setmetatable({}, { __index = function(_, field) return field end })
 ui = {
-    Layer = factory("layer"), Text = factory("text"), Sprite = factory("sprite"),
-    Rectangle = factory("rectangle"), Button = factory("button"),
-    Hook = enum, AlignMode = enum, ComponentType = enum,
+    Layer = factory("layer"),
+    Text = factory("text"),
+    Sprite = factory("sprite"),
+    Rectangle = factory("rectangle"),
+    Button = factory("button"),
+    Hook = enum,
+    AlignMode = enum,
+    ComponentType = enum,
     ObjectQuantityDisplayMode = enum,
     SelectionChangeEvent = { SELECTED = 1, DESELECTED = 2, ERROR_MAX_SELECTED = 3 },
     Interfaces = {
@@ -126,23 +166,27 @@ ui = {
         GetComponent = function(_, interfaceID, staticID, categoryID, dynamicID)
             local static = namespaces[interfaceID] and namespaces[interfaceID][staticID]
             if not loaded[interfaceID] or not static then return nil end
-            if categoryID == nil then return static end
-            return static.registry[pair(categoryID, dynamicID)] or
-                static.virtual[pair(categoryID, dynamicID)]
+            if categoryID == nil or (categoryID == -1 and dynamicID == -1) then return static end
+            return static.registry[pair(categoryID, dynamicID)] or static.virtual[pair(categoryID, dynamicID)]
         end,
     },
 }
-id = setmetatable({}, { __index = function(table_, field)
-    local value = namespace()
-    rawset(table_, field, value)
-    return value
-end })
+id = setmetatable({}, {
+    __index = function(table_, field)
+        local value = namespace()
+        rawset(table_, field, value)
+        return value
+    end,
+})
 config = {
     Cursor = enum,
-    Font = { MUSEO_SANS_15PT_REGULAR = {
-        baseline = 18, GetStringLineCount = function() return 1 end,
-        GetStringWidth = function(_, text) return #text * 7 end,
-    } },
+    Font = {
+        MUSEO_SANS_15PT_REGULAR = {
+            baseline = 18,
+            GetStringLineCount = function() return 1 end,
+            GetStringWidth = function(_, text) return #text * 7 end,
+        },
+    },
 }
 config.Font.CINZEL_13PT_BOLD = config.Font.MUSEO_SANS_15PT_REGULAR
 Plugin = { resources = {} }
@@ -150,70 +194,92 @@ Keyboard = { IsAvailable = function() return false end }
 Event = {
     Logic = { Subscribe = function() end, Unsubscribe = function() end },
     VarTransmit = { Subscribe = function() end, Unsubscribe = function() end },
+    SettingsLayerReady = { Subscribe = function() end, Unsubscribe = function() end },
+}
+var = { VarPlayer = { TOPLEVEL_V2_LEGACY_INTERFACE = { value = 0 } } }
+id.VarPlayer = { TOPLEVEL_V2_GENERAL_VARP = 14 }
+PersistentDB = {
+    GetString = function() return "left" end,
+    GetBool = function() return false end,
+    GetInt = function() return nil end,
 }
 package.loaded["src/minimenu"] = { Start = function() end, Shutdown = function() end }
 
 local prettyui = require("main")
-local occupied = host(1)
-for dynamic = 0, 4049 do occupied.virtual[pair(0, dynamic)] = true end
-occupied.virtual[pair(1, 6)] = true
-local neighbor = ui.Layer.new(occupied, 2, 0)
-local window = prettyui.Window.new(occupied, { categoryID = "auto", title = "Capacity", width = 400, height = 230 })
-local rawRows = {}
-local firstClick, lastClick
-for index = 1, 250 do
-    local row = prettyui.NewComponent(ui.Layer, window.content)
-    rawRows[index] = row
-    for _ = 1, 4 do prettyui.NewComponent(ui.Text, row) end
-    local button = prettyui.NewComponent(ui.Button, row)
-    button:Subscribe(ui.Hook.ONCLICK, function()
-        if index == 1 then firstClick = true end
-        if index == 250 then lastClick = true end
-    end)
+local function testPopulatedHost()
+    local occupied = host(1)
+    for dynamic = 0, 4049 do
+        occupied.virtual[pair(0, dynamic)] = true
+    end
+    occupied.virtual[pair(1, 6)] = true
+    local neighbor = ui.Layer.new(occupied, 2, 0)
+    local window = prettyui.Window.new(occupied, { categoryID = "auto", title = "Capacity", width = 400, height = 230 })
+    local rawRows = {}
+    local firstClick, lastClick
+    for index = 1, 250 do
+        local row = prettyui.NewComponent(ui.Layer, window.content)
+        rawRows[index] = row
+        for _ = 1, 4 do
+            prettyui.NewComponent(ui.Text, row)
+        end
+        local button = prettyui.NewComponent(ui.Button, row)
+        button:Subscribe(ui.Hook.ONCLICK, "consumer", function()
+            if index == 1 then firstClick = true end
+            if index == 250 then lastClick = true end
+        end)
+    end
+    rawRows[1].children[5].subscriptions[ui.Hook.ONCLICK].consumer()
+    rawRows[250].children[5].subscriptions[ui.Hook.ONCLICK].consumer()
+    expect(firstClick, true, "first raw row remains clickable")
+    expect(lastClick, true, "last raw row remains clickable")
+    expect(rawRows[250].categoryID > 0, true, "raw rows cross category zero")
+    expect(neighbor.destroyed, nil, "mixed-owner neighbor survives raw rows")
+
+    local choices = {}
+    for index = 1, 250 do
+        choices[index] = { label = "Choice " .. index, value = index }
+    end
+    local checkbox = window:AddCheckboxButton(choices)
+    checkbox.items[1].row.subscriptions[ui.Hook.ONCLICK].prettyui_control()
+    checkbox.items[250].row.subscriptions[ui.Hook.ONCLICK].prettyui_control()
+    expect(checkbox.items[1].selected, true, "first PrettyUI checkbox can be selected")
+    expect(checkbox.items[250].selected, true, "last PrettyUI checkbox can be selected")
+    expect(checkbox.items[250].row.categoryID > 0, true, "nested PrettyUI rows cross category zero")
+    window:AddText({ text = "After choices", height = 24 })
+    window:SetScrollPosition(100000)
+    expect(window.scrollY > 0, true, "window scroll reaches populated content")
+
+    local view = prettyui.SimpleView.new(occupied, { categoryID = "auto", height = 200, width = 300 })
+    local viewChoice = view:AddCheckboxButton({ { label = "Visible", value = 1 } })
+    viewChoice.items[1].row.subscriptions[ui.Hook.ONCLICK].prettyui_control()
+    expect(viewChoice.items[1].selected, true, "simple view row can be selected")
+    expect(viewChoice.items[1].row.categoryID > 0, true, "simple view rows receive allocated IDs")
+    local panel = prettyui.Panel.new(occupied, { categoryID = "auto", width = 300, height = 200 })
+    local pairChoice = panel:AddCheckboxButton({ { label = "Dock", value = 1 } })
+    expect(pairChoice.dock.items[1].row.categoryID > 0, true, "panel dock child is allocated")
+    expect(pairChoice.overlay.items[1].row.categoryID > 0, true, "panel overlay child is allocated")
+
+    local second = host(1)
+    local independent = prettyui.NewComponent(ui.Layer, second)
+    assert(
+        independent.categoryID == 0 and independent.dynamicID == 0,
+        "static parents sharing an interface allocate independently"
+    )
+
+    for _, row in ipairs(rawRows) do
+        row:Destroy()
+    end
+    panel:Destroy()
+    view:Destroy()
+    window:Destroy()
+    expect(neighbor.destroyed, nil, "destroy and rebuild preserve other owners")
+    local remounted = prettyui.Window.new(occupied, { categoryID = "auto", width = 320, height = 200 })
+    remounted:AddText({ text = "Remounted", height = 24 })
+    expect(remounted.root.destroyed, nil, "window remount succeeds")
+    remounted:Destroy()
 end
-rawRows[1].children[5].subscriptions[ui.Hook.ONCLICK]()
-rawRows[250].children[5].subscriptions[ui.Hook.ONCLICK]()
-expect(firstClick, true, "first raw row remains clickable")
-expect(lastClick, true, "last raw row remains clickable")
-expect(rawRows[250].categoryID > 0, true, "raw rows cross category zero")
-expect(neighbor.destroyed, nil, "mixed-owner neighbor survives raw rows")
 
-local choices = {}
-for index = 1, 250 do choices[index] = { label = "Choice " .. index, value = index } end
-local checkbox = window:AddCheckboxButton(choices)
-checkbox.items[1].row.subscriptions[ui.Hook.ONCLICK]()
-checkbox.items[250].row.subscriptions[ui.Hook.ONCLICK]()
-expect(checkbox.items[1].selected, true, "first PrettyUI checkbox can be selected")
-expect(checkbox.items[250].selected, true, "last PrettyUI checkbox can be selected")
-expect(checkbox.items[250].row.categoryID > 0, true, "nested PrettyUI rows cross category zero")
-window:AddText({ text = "After choices", height = 24 })
-window:SetScrollPosition(100000)
-expect(window.scrollY > 0, true, "window scroll reaches populated content")
-
-local view = prettyui.SimpleView.new(occupied, { categoryID = "auto", height = 200, width = 300 })
-local viewChoice = view:AddCheckboxButton({ { label = "Visible", value = 1 } })
-viewChoice.items[1].row.subscriptions[ui.Hook.ONCLICK]()
-expect(viewChoice.items[1].selected, true, "simple view row can be selected")
-expect(viewChoice.items[1].row.categoryID > 0, true, "simple view rows receive allocated IDs")
-local panel = prettyui.Panel.new(occupied, { categoryID = "auto", width = 300, height = 200 })
-local pairChoice = panel:AddCheckboxButton({ { label = "Dock", value = 1 } })
-expect(pairChoice.dock.items[1].row.categoryID > 0, true, "panel dock child is allocated")
-expect(pairChoice.overlay.items[1].row.categoryID > 0, true, "panel overlay child is allocated")
-
-local second = host(1)
-local independent = prettyui.NewComponent(ui.Layer, second)
-assert(independent.categoryID == 0 and independent.dynamicID == 0,
-    "static parents sharing an interface allocate independently")
-
-for _, row in ipairs(rawRows) do row:Destroy() end
-panel:Destroy()
-view:Destroy()
-window:Destroy()
-expect(neighbor.destroyed, nil, "destroy and rebuild preserve other owners")
-local remounted = prettyui.Window.new(occupied, { categoryID = "auto", width = 320, height = 200 })
-remounted:AddText({ text = "Remounted", height = 24 })
-expect(remounted.root.destroyed, nil, "window remount succeeds")
-remounted:Destroy()
+testPopulatedHost()
 
 local nestedHost = host(3)
 local container = ui.Layer.new(nestedHost, 0, 0)
@@ -224,9 +290,13 @@ expect(nestedForeign.destroyed, nil, "nested foreign component is preserved")
 
 local saturated = host(4)
 local saturatedParent = ui.Layer.new(saturated, 0, 0)
-for dynamic = 1, 4095 do saturated.virtual[pair(0, dynamic)] = true end
+for dynamic = 1, 4095 do
+    saturated.virtual[pair(0, dynamic)] = true
+end
 for category = 1, 234 do
-    for dynamic = 0, 234 do saturated.virtual[pair(category, dynamic)] = true end
+    for dynamic = 0, 234 do
+        saturated.virtual[pair(category, dynamic)] = true
+    end
 end
 local before = constructed
 local full = pcall(prettyui.NewComponent, ui.Text, saturatedParent, { categoryID = "auto" })
@@ -298,8 +368,11 @@ require("src/core/components").withBatch(mixedParent, function()
     local foreign = ui.Text.new(mixedParent, 1, first.dynamicID + 1)
     prettyui.RefreshComponentIDs(mixedParent)
     local following = prettyui.NewComponent(ui.Text, mixedParent, { categoryID = "auto" })
-    expect(following.dynamicID, foreign.dynamicID + 1,
-        "refresh during a batch includes newly inserted unmanaged descendants")
+    expect(
+        following.dynamicID,
+        foreign.dynamicID + 1,
+        "refresh during a batch includes newly inserted unmanaged descendants"
+    )
 end)
 
 -- Legacy positional APIs preserve native identity; an opted-in sibling cannot
@@ -323,8 +396,8 @@ do
     end
 end
 local nativeFailure = "legacy native constructor failed"
-local legacySuccess, legacyError = pcall(prettyui.NewComponent,
-    { new = function() error(nativeFailure, 0) end }, host(29))
+local legacySuccess, legacyError =
+    pcall(prettyui.NewComponent, { new = function() error(nativeFailure, 0) end }, host(29))
 expect(legacySuccess, false, "legacy native construction failure propagates")
 expect(legacyError, nativeFailure, "legacy constructor preserves native error")
 
@@ -335,11 +408,17 @@ do
     for _, content in ipairs({ auto.root, auto.content, auto._scroll.root, auto._scroll.viewport }) do
         expect(content.categoryID, 0, "automatic Window structural spine remains category zero")
     end
-    expect(ui.Text.new(auto.content, auto.root.categoryID).categoryID, 0,
-        "native extensions keep the category-zero content namespace")
+    expect(
+        ui.Text.new(auto.content, auto.root.categoryID).categoryID,
+        0,
+        "native extensions keep the category-zero content namespace"
+    )
     local foreignLayer = ui.Layer.new(auto.content)
-    expect(prettyui.Text.new(foreignLayer, { text = "Late" }).categoryID > 0, true,
-        "ancestor policy passes through foreign native layers")
+    expect(
+        prettyui.Text.new(foreignLayer, { text = "Late" }).categoryID > 0,
+        true,
+        "ancestor policy passes through foreign native layers"
+    )
     expect(legacy:AddText("Still legacy").categoryID, 0, "auto sibling does not relabel shared host")
     local collapse = auto:AddCollapseButton("Section", { expanded = true })
     expect(collapse.root.categoryID, 0, "auto CollapseButton root is raw-compatible")
@@ -378,6 +457,62 @@ do
     end
 end
 
+-- Different Lua handles can identify the same native parent. Lookups and
+-- iteration must still protect components created through the original handle.
+do
+    local C = require("src/core/components")
+    local fullLookup = ui.Interfaces.GetComponent
+    for _, mode in ipairs({ "full", "unresolved" }) do
+        local static = host(46)
+        local parent = ui.Layer.new(static)
+        local foreign = ui.Text.new(parent, 1, 0)
+        foreign.content = "Other plugin"
+        local staticAlias = setmetatable({}, { __index = static })
+        local parentAlias = setmetatable({ parentStatic = staticAlias }, { __index = parent })
+        if mode == "unresolved" then ui.Interfaces.GetComponent = function() return nil end end
+        local control = C.new(ui.Text, parentAlias, { categoryID = "auto" })
+        control.content = "This plugin"
+        expect(
+            static.registry[pair(foreign.categoryID, foreign.dynamicID)].content,
+            "Other plugin",
+            "aliased parent preserves the other plugin's control: " .. mode
+        )
+        expect(
+            static.registry[pair(control.categoryID, control.dynamicID)].content,
+            "This plugin",
+            "aliased parent creates a separately addressable control: " .. mode
+        )
+        control:Destroy()
+        expect(foreign.destroyed, nil, "aliased allocation cleanup cannot destroy a foreign control")
+        ui.Interfaces.GetComponent = fullLookup
+    end
+end
+
+-- A static component can have a static ancestor without sharing its namespace.
+do
+    local ancestor = host(47)
+    local area = host(47)
+    area.parent, area.parentStatic = ancestor, ancestor
+    local foreignRoot = ui.Layer.new(area)
+    local foreign = ui.Sprite.new(foreignRoot, 1, 0)
+    foreign.content = "Existing plugin"
+    local descendantWindow = prettyui.Window.new(area, { categoryID = "auto", title = "Static descendant" })
+    local text = descendantWindow:AddText("Independent window")
+    expect(text.parentStatic, area, "managed content uses the supplied static area's namespace")
+    expect(area.registry[pair(1, 0)], foreign, "managed construction preserves another plugin's sprite")
+    expect(next(ancestor.registry), nil, "managed construction does not allocate in the static ancestor")
+    descendantWindow:Destroy()
+    expect(foreign.content, "Existing plugin", "destroying the new window preserves existing content")
+    local grouped = prettyui.BuildCategoryGroup(area, 1, function(new)
+        return new(ui.Text, foreignRoot)
+    end)
+    grouped.content = "Reserved group"
+    expect(grouped.parentStatic, area, "reserved groups use the supplied static area's namespace")
+    expect(area.registry[pair(1, 0)], foreign, "reserved groups preserve the existing plugin's slot")
+    grouped:Destroy()
+    foreignRoot:Destroy()
+end
+
 do
     local C = require("src/core/components")
     for _, ids in ipairs({ { 7, 234 }, { 0, 4095 } }) do
@@ -399,13 +534,17 @@ do
     end
     local static = host(34)
     local parent = ui.Layer.new(static, 7, 230)
-    for dynamic = 231, 234 do static.virtual[pair(7, dynamic)] = true end
+    for dynamic = 231, 234 do
+        static.virtual[pair(7, dynamic)] = true
+    end
     local count = constructed
     local success = pcall(C.new, ui.Text, parent)
     expect(success, false, "occupied inherited suffix cannot silently escape category")
     expect(constructed, count, "full inherited suffix avoids native entry")
     local empty = host(35)
-    for dynamic = 0, 4095 do empty.virtual[pair(0, dynamic)] = true end
+    for dynamic = 0, 4095 do
+        empty.virtual[pair(0, dynamic)] = true
+    end
     count = constructed
     success = pcall(prettyui.Window.new, empty, { categoryID = "auto" })
     expect(success, false, "full category zero does not relocate automatic content")
@@ -434,7 +573,9 @@ do
     expect(constructed, count, "invalid combo dropdown leaves no shell")
     -- Permit the first structural root, then fail its viewport preflight.
     local tiny = host(38)
-    for dynamic = 1, 4095 do tiny.virtual[pair(0, dynamic)] = true end
+    for dynamic = 1, 4095 do
+        tiny.virtual[pair(0, dynamic)] = true
+    end
     success = pcall(prettyui.SimpleView.new, tiny, { categoryID = "auto" })
     expect(success, false, "later content capacity rejection propagates")
     expect(next(tiny.registry), nil, "direct constructor rolls back its earlier structural layers")
@@ -463,17 +604,21 @@ do
     for _, automatic in ipairs({ true, false }) do
         local grid = prettyui.ItemGrid.new(parent, { { id = 42, name = "Item" } }, {
             categoryID = automatic and "auto" or nil,
-            columns = 2, rows = 1, dragDrop = true,
+            columns = 2,
+            rows = 1,
+            dragDrop = true,
         })
         expect(grid.dragCapture, nil, "ItemGrid capture remains lazy before drag")
-        grid.slots[1].root.subscriptions[ui.Hook.ONCLICK]()
+        grid.slots[1].root.subscriptions[ui.Hook.ONCLICK].prettyui_item_grid_drag()
         expect(grid.dragCapture.parent, overlay, "drag capture mounts under resolved overlay")
-        expect(grid.dragCapture.categoryID > 0, automatic,
-            "detached capture follows owner, not an already-auto overlay")
-        expect(grid.dragSprite.categoryID > 0, automatic,
-            "floating item follows its logical owner")
+        expect(
+            grid.dragCapture.categoryID > 0,
+            automatic,
+            "detached capture follows owner, not an already-auto overlay"
+        )
+        expect(grid.dragSprite.categoryID > 0, automatic, "floating item follows its logical owner")
         local capture = grid.dragCapture
-        grid.dragCapture.subscriptions[ui.Hook.ONRELEASE]()
+        grid.dragCapture.subscriptions[ui.Hook.ONRELEASE].prettyui_control()
         expect(capture.destroyed, true, "release tears down native drag capture")
         grid:Destroy()
     end
@@ -486,16 +631,17 @@ end
 do
     local savedVector = Vector4
     Vector4 = { new = function(r, g, b, a) return { r, g, b, a } end }
+    local function isChrome(layer)
+        for _, child in ipairs(layer.children) do
+            if child.kind == "rectangle" and child.colour ~= nil then return true end
+        end
+        return false
+    end
     local function chromes(parent)
         local result = {}
         for _, layer in ipairs(parent.children) do
-            if not layer.destroyed and layer.kind == "layer" then
-                for _, child in ipairs(layer.children) do
-                    if child.kind == "rectangle" and child.colour ~= nil then
-                        result[#result + 1] = layer
-                        break
-                    end
-                end
+            if not layer.destroyed and layer.kind == "layer" and isChrome(layer) then
+                result[#result + 1] = layer
             end
         end
         return result
@@ -512,25 +658,112 @@ do
                 expect(ui.Layer.new(window_.content).categoryID, 0, "modal callback can safely extend zero content")
             end,
         })
-        expect(first.window:AddText("First owner").categoryID > 0, firstAuto,
-            "real first modal Window preserves its allocation choice")
+        expect(
+            first.window:AddText("First owner").categoryID > 0,
+            firstAuto,
+            "real first modal Window preserves its allocation choice"
+        )
         local chrome = chromes(parent)
         expect(#chrome, 2, "modal mounts a dim and blocker")
         expect(chrome[1].categoryID > 0, firstAuto, "real shared chrome follows its first modal owner")
-        local second = prettyui.Dialog.new(parent, {
+        local nextDialog = prettyui.Dialog.new(parent, {
             categoryID = not firstAuto and "auto" or nil,
         })
-        expect(second.window:AddText("Second owner").categoryID > 0, not firstAuto,
-            "real second modal Window preserves an independent allocation choice")
+        expect(
+            nextDialog.window:AddText("Second owner").categoryID > 0,
+            not firstAuto,
+            "real second modal Window preserves an independent allocation choice"
+        )
         local stillChrome = chromes(parent)
         expect(#stillChrome, 2, "stacking a modal does not create replacement chrome")
         expect(stillChrome[1], chrome[1], "shared dim retains native identity across policies")
-        second.window:Close()
+        nextDialog.window:Close()
         expect(chrome[1].destroyed, nil, "shared chrome survives while another modal remains")
-        first.actionSlots[action1].button.root.subscriptions[ui.Hook.ONCLICK]()
+        first.actionSlots[action1].button.root.subscriptions[ui.Hook.ONCLICK].prettyui_control()
         expect(chrome[1].destroyed, true, "last modal destroys shared chrome")
     end
     Vector4 = savedVector
+end
+
+-- Real client leaf controls lack IterateDynamicComponents; fallback walks must
+-- skip leaf children without throwing UNVERIFIABLE while still seeing their IDs.
+do
+    local C = require("src/core/components")
+    local function freshHandle(target, freshParentStatic)
+        if target == nil then return nil end
+        local proxy = {}
+        if freshParentStatic and target.parentStatic ~= nil then
+            proxy.parentStatic = freshHandle(target.parentStatic, false)
+        end
+        return setmetatable(proxy, { __index = target })
+    end
+
+    local originalGetComponent = ui.Interfaces.GetComponent
+    local freshHost = host(46)
+    local walks = 0
+    local originalIterate = freshHost.IterateDynamicComponents
+    function freshHost:IterateDynamicComponents(callback)
+        walks = walks + 1
+        return originalIterate(self, callback)
+    end
+    local freshLayer = ui.Layer.new(freshHost)
+    ui.Sprite.new(freshLayer, 1, 0)
+    ui.Interfaces.GetComponent = function(self, interfaceID, staticID, categoryID, dynamicID)
+        local resolved = originalGetComponent(self, interfaceID, staticID, categoryID, dynamicID)
+        return freshHandle(resolved, true)
+    end
+    local first = C.new(ui.Text, freshLayer, { categoryID = "auto" })
+    expect(first.categoryID, 1, "fresh-handle GetComponent allocates in category 1")
+    expect(first.dynamicID, 1, "fresh-handle GetComponent skips occupied leaf sprite")
+    local walksBefore = walks
+    local second = C.new(ui.Text, freshLayer, { categoryID = "auto" })
+    expect(second.dynamicID, 2, "second allocation advances cleanly under fresh-handle lookup")
+    expect(walks, walksBefore, "fresh GetComponent handles keep fullLookup active")
+
+    local fallbackHost = host(47)
+    local fallbackLayer = ui.Layer.new(fallbackHost)
+    local nestedLayer = ui.Layer.new(fallbackLayer)
+    ui.Sprite.new(nestedLayer, 1, 0)
+    ui.Rectangle.new(nestedLayer, 1, 1)
+    ui.Button.new(nestedLayer, 0, 2)
+    local function wrapFreshIteration(node)
+        local base = node.IterateDynamicComponents
+        function node:IterateDynamicComponents(callback)
+            return base(
+                self,
+                function(child, visible)
+                    return callback(freshHandle(child, true), visible)
+                end
+            )
+        end
+    end
+    wrapFreshIteration(fallbackHost)
+    wrapFreshIteration(fallbackLayer)
+    wrapFreshIteration(nestedLayer)
+    ui.Interfaces.GetComponent = function() return nil end
+
+    local fallbackAuto = C.new(ui.Text, fallbackLayer, { categoryID = "auto" })
+    expect(fallbackAuto.categoryID, 1, "fallback walk allocates in category 1")
+    expect(fallbackAuto.dynamicID, 2, "fallback walk skips leaf sprite and rectangle without throwing")
+    local fallbackLegacy = C.new(ui.Text, fallbackLayer)
+    expect(fallbackLegacy.categoryID, 0, "fallback legacy preflight succeeds past leaf controls")
+    local fallbackView = prettyui.SimpleView.new(fallbackLayer, {
+        categoryID = "auto",
+        width = 200,
+        height = 160,
+        scrollable = true,
+    })
+    local fallbackTip = prettyui.Tooltip.attach(fallbackAuto, fallbackHost, {
+        categoryID = "auto",
+        text = "Tooltip under fallback walk",
+    })
+    fallbackTip:Show()
+    expect(fallbackTip._parts, nil, "Tooltip does not read an unavailable native target")
+    ui.Interfaces.GetComponent = originalGetComponent
+    fallbackTip:Show()
+    expect(fallbackTip.root.hidden, false, "Tooltip builds once full native lookup is available")
+    fallbackTip:Destroy()
+    fallbackView:Destroy()
 end
 
 print("category_capacity_test: ok")

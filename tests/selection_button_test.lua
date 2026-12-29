@@ -22,9 +22,11 @@ local function component(parent, kind, categoryID, dynamicID)
         self.width = width + ((parent and parent.width or 0) * (widthAnchor or 0))
         self.height = height + ((parent and parent.height or 0) * (heightAnchor or 0))
     end
-    function result:Subscribe(hook, idOrCallback, callback)
-        self.subscriptions[hook] = callback or idOrCallback
+    function result:Subscribe(hook, name, callback)
+        self.subscriptions[hook] = self.subscriptions[hook] or {}
+        self.subscriptions[hook][name] = callback
     end
+    function result:Unsubscribe(hook, name) self.subscriptions[hook][name] = nil end
     function result:Destroy()
         self.destroyed = true
     end
@@ -36,9 +38,11 @@ local function component(parent, kind, categoryID, dynamicID)
 end
 
 local function factory(kind)
-    return { new = function(parent, categoryID, dynamicID)
-        return component(parent, kind, categoryID, dynamicID)
-    end }
+    return {
+        new = function(parent, categoryID, dynamicID)
+            return component(parent, kind, categoryID, dynamicID)
+        end,
+    }
 end
 
 ui = {
@@ -93,6 +97,9 @@ package.loaded["src/tooltip"] = {
     bind = function() return nil end,
     set = function() return true end,
     unbind = function() end,
+    own = function() end,
+    releaseOwner = function() end,
+    destroyOwned = function() end,
 }
 
 package.loaded["src/selection_button"] = nil
@@ -165,12 +172,18 @@ for _, method in ipairs({ "AddCheckboxButton", "AddRadioButton" }) do
         local previous = swatch
         for _, control in ipairs(controls) do
             expect(control.root.y, swatch.y, method .. " shares the colour swatch row")
-            expect(control.root.x, previous.x + previous.width + 8,
-                method .. " follows the previous control without overlap")
+            expect(
+                control.root.x,
+                previous.x + previous.width + 8,
+                method .. " follows the previous control without overlap"
+            )
             previous = control.root
         end
-        expect(previous.x + previous.width <= content.width - 14, true,
-            method .. " leaves room for all three inline controls")
+        expect(
+            previous.x + previous.width <= content.width - 14,
+            true,
+            method .. " leaves room for all three inline controls"
+        )
     end
     checkRow()
     prefix:Destroy()

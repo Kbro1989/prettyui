@@ -1,7 +1,9 @@
 local ItemSlot = require("src/item_slot")
+local Tooltip = require("src/tooltip")
 local Sprites = require("src/core/sprites")
 local clamp = require("src/core/math").clamp
 local Components = require("src/core/components")
+local Lifetime = require("src/core/component_lifetime")
 
 local AchievementPopup = {}
 AchievementPopup.__index = AchievementPopup
@@ -88,8 +90,7 @@ function AchievementPopup:_SetVisualAlpha(alpha)
     end
 end
 
-function AchievementPopup.new(parent, options)
-    if parent == nil then error("AchievementPopup requires a parent component collection") end
+local function buildAchievementPopup(parent, options)
     options = options or {}
 
     nextInstanceID = nextInstanceID + 1
@@ -104,6 +105,7 @@ function AchievementPopup.new(parent, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.Layer, parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root:SetPos(
         options.x or -math.floor(width / 2),
         options.y or DEFAULT_Y,
@@ -194,8 +196,8 @@ function AchievementPopup.new(parent, options)
     self.sound = playCompletionSound(options)
 
     Event.Logic.Subscribe(self.eventID, function()
-        if self.root == nil then
-            Event.Logic.Unsubscribe(self.eventID)
+        if self.root == nil or Lifetime.available(Lifetime.scope(self.root)) == nil then
+            self:Destroy()
             return
         end
 
@@ -203,10 +205,9 @@ function AchievementPopup.new(parent, options)
         if self.elapsedTicks <= FADE_IN_TICKS then
             self.flash.alpha = 1 - self.elapsedTicks / FADE_IN_TICKS
         elseif self.elapsedTicks <= FADE_IN_TICKS + HOLD_TICKS then
-            self.flash.hidden = true
+            Components.setHidden(self.flash, true)
         elseif self.elapsedTicks <= TOTAL_TICKS then
-            self:_SetVisualAlpha(1 -
-                (self.elapsedTicks - FADE_IN_TICKS - HOLD_TICKS) / FADE_OUT_TICKS)
+            self:_SetVisualAlpha(1 - (self.elapsedTicks - FADE_IN_TICKS - HOLD_TICKS) / FADE_OUT_TICKS)
         else
             local onComplete = self.onComplete
             self:Destroy()
@@ -217,27 +218,37 @@ function AchievementPopup.new(parent, options)
     return self
 end
 
+function AchievementPopup.new(parent, options)
+    if parent == nil then error("AchievementPopup requires a parent component collection") end
+    return Components.withBatch(parent, function() return buildAchievementPopup(parent, options) end)
+end
+
 function AchievementPopup.show(options)
     options = options or {}
-    local parent = options.parent or
-        ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__GAME_AREA)
+    local parent = options.parent or ui.Interfaces:GetComponent(id.Component.TOPLEVEL_V2__GAME_AREA)
     if parent == nil then return nil end
     return AchievementPopup.new(parent, options)
 end
 
 function AchievementPopup:Destroy()
+    Tooltip.releaseOwner(self)
     Event.Logic.Unsubscribe(self.eventID)
+    local firstError
     if self.itemSlot then
-        self.itemSlot:Destroy()
+        local slot = self.itemSlot
         self.itemSlot = nil
+        local ok, err = pcall(slot.Destroy, slot)
+        if not ok then firstError = err end
     end
     if self.root then
-        if ui.Interfaces:GetInterface(self.interfaceID) ~= nil then self.root:Destroy() end
+        local ok, err = pcall(Components.destroy, self.root, self.interfaceID)
+        if not ok and firstError == nil then firstError = err end
         self.root = nil
     end
     self.sound = nil
     self.fadeVisuals = nil
     self.onComplete = nil
+    if firstError ~= nil then error(firstError, 0) end
 end
 
 return AchievementPopup

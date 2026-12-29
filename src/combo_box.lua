@@ -58,6 +58,20 @@ function ComboBox.getSize(options)
     return options.width or DEFAULT_WIDTH, options.height or DEFAULT_HEIGHT
 end
 
+local function applyEntryStyle(root, options)
+    root.entryText.font = options.font or id.Font.MUSEO_SANS_15PT_REGULAR
+    root.entryText.rgba = options.colour or options.color or DEFAULT_TEXT_COLOUR
+    root.entryText.isShadowed = options.shadowed ~= false
+    root.mouseoverForegroundRGBA = options.hoverTextColour or options.hoverTextColor or root.entryText.rgba
+    root.mouseoverBackgroundRGBA = options.hoverColour or options.hoverColor or Palette.HOVER
+    root.selectedForegroundRGBA = options.selectedTextColour or options.selectedTextColor or root.entryText.rgba
+    root.selectedBackgroundRGBA = options.selectedColour or options.selectedColor or Palette.SELECTED
+    root.disabledForegroundRGBA = options.disabledTextColour or options.disabledTextColor or Palette.DISABLED_TEXT
+    root.selectionHighlightRGBA = options.selectionColour or options.selectionColor or Palette.SELECTED
+    root.caretRGBA = options.caretColour or options.caretColor or Palette.CARET
+    root.errorCaretRGBA = options.errorCaretColour or options.errorCaretColor or root.caretRGBA
+end
+
 function ComboBox.new(parent, options)
     options = options or {}
     local _, hasOrder = orderedEntries(options.entries or options.choices or {})
@@ -72,6 +86,7 @@ function ComboBox.new(parent, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.ComboField, parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root.stylesheetID = options.stylesheetID or id.StyleSheet.COMBO_DEFAULT
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(
@@ -84,33 +99,13 @@ function ComboBox.new(parent, options)
     self.root.dropdownMaxVisibleEntries = options.maxVisibleEntries or options.dropdownMaxVisibleEntries or 8
     self.root.contentMargin = options.contentMargin or ui.Margin.new(8, 0, 8, 0)
     self.root.headerMargin = options.headerMargin or ui.Margin.new(8, 0, 8, 0)
-    self.root.entryText.font = options.font or id.Font.MUSEO_SANS_15PT_REGULAR
-    self.root.entryText.rgba = options.colour or options.color or DEFAULT_TEXT_COLOUR
-    self.root.entryText.isShadowed = options.shadowed ~= false
-    self.root.mouseoverForegroundRGBA = options.hoverTextColour
-        or options.hoverTextColor
-        or self.root.entryText.rgba
-    self.root.mouseoverBackgroundRGBA = options.hoverColour or options.hoverColor or Palette.HOVER
-    self.root.selectedForegroundRGBA = options.selectedTextColour
-        or options.selectedTextColor
-        or self.root.entryText.rgba
-    self.root.selectedBackgroundRGBA = options.selectedColour or options.selectedColor or Palette.SELECTED
-    self.root.disabledForegroundRGBA = options.disabledTextColour
-        or options.disabledTextColor
-        or Palette.DISABLED_TEXT
-    self.root.selectionHighlightRGBA = options.selectionColour
-        or options.selectionColor
-        or Palette.SELECTED
-    self.root.caretRGBA = options.caretColour or options.caretColor or Palette.CARET
-    self.root.errorCaretRGBA = options.errorCaretColour
-        or options.errorCaretColor
-        or self.root.caretRGBA
+    applyEntryStyle(self.root, options)
     self.root.enabled = not self.disabled
     self.root.clickthrough = self.disabled
     Wheel.bind(self.root, options)
 
     self:SetEntries(options.entries or options.choices or {}, options.selectedID or options.selected)
-    self.root:Subscribe(ui.Hook.ONSELECTIONCHANGED, function(_, entryID, eventType)
+    Components.subscribe(self.root, ui.Hook.ONSELECTIONCHANGED, "prettyui_control", function(_, entryID, eventType)
         if not self._suppressCallbacks and self.onChange then
             self.onChange(self, entryID, self:GetSelectedLabel(), eventType)
         end
@@ -176,14 +171,15 @@ function ComboBox:SetEntries(entries, selectedID)
         -- Some client builds interpret selectedID as the one-based position
         -- of the label after sorting instead of as the map's explicit ID.
         table.sort(labels)
+        local fallbackResult
         for position, label in ipairs(labels) do
             if label == selectedLabel then
-                local fallbackResult = self.root:SetEntries(entriesMap, position)
-                if self.root.hasSelection and self.root.selectedID == selectedID then
-                    return fallbackResult
-                end
+                fallbackResult = self.root:SetEntries(entriesMap, position)
                 break
             end
+        end
+        if self.root.hasSelection and self.root.selectedID == selectedID then
+            return fallbackResult
         end
     end
 
@@ -222,9 +218,11 @@ function ComboBox:SetTooltip(value)
 end
 
 function ComboBox:Destroy()
+    Tooltip.releaseOwner(self)
     Tooltip.unbind(self)
+    self.onChange = nil
     if self.root then
-        if ui.Interfaces:GetInterface(self.interfaceID) ~= nil then self.root:Destroy() end
+        Components.destroy(self.root, self.interfaceID)
         self.root = nil
     end
 end

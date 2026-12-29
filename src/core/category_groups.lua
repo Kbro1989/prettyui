@@ -1,4 +1,5 @@
 local Components = require("src/core/components")
+local Lifetime = require("src/core/component_lifetime")
 local CategoryGroups = {}
 
 local IDS_PER_CATEGORY = 235
@@ -8,26 +9,25 @@ local EXHAUSTED = "PrettyUI: no free category ID block on this static parent; pa
 local cursors = setmetatable({}, { __mode = "k" })
 
 local function staticParentOf(component)
+    if component.categoryID == -1 then return component end
     return component.parentStatic or component
+end
+
+local function blockIsFree(occupied, start, count)
+    for step = 0, count - 1 do
+        if occupied[start + step] then return false end
+    end
+    return true
 end
 
 local function findBlock(staticParent, occupied, cursor, count)
     for offset = 0, CAPACITY - 1 do
         local start = (cursor + offset) % CAPACITY
         local firstID = start % IDS_PER_CATEGORY
-        if firstID + count <= IDS_PER_CATEGORY then
+        if firstID + count <= IDS_PER_CATEGORY and blockIsFree(occupied, start, count) then
             local categoryID = 1 + math.floor(start / IDS_PER_CATEGORY)
-            local free = true
-            for step = 0, count - 1 do
-                if occupied[start + step] then
-                    free = false
-                    break
-                end
-            end
-            if free then
-                local token = Components.reserve(staticParent, categoryID, firstID, count)
-                if token then return start, categoryID, firstID, token end
-            end
+            local token = Components.reserve(staticParent, categoryID, firstID, count)
+            if token then return start, categoryID, firstID, token end
         end
     end
     return nil
@@ -52,14 +52,15 @@ function CategoryGroups.withBatch(parent, callback)
         occupied = Components.occupiedIDs(staticParent)
         Components.useSnapshot(staticParent, occupied)
         local function build(count, builder)
-            assert(type(count) == "number" and count % 1 == 0 and count >= 1 and
-                count <= IDS_PER_CATEGORY, "PrettyUI: category group size must be 1..235")
+            assert(
+                type(count) == "number" and count % 1 == 0 and count >= 1 and count <= IDS_PER_CATEGORY,
+                "PrettyUI: category group size must be 1..235"
+            )
             if occupied == nil then
                 occupied = Components.occupiedIDs(staticParent)
                 Components.useSnapshot(staticParent, occupied)
             end
-            local start, categoryID, firstID, token = findBlock(staticParent, occupied,
-                state.cursor, count)
+            local start, categoryID, firstID, token = findBlock(staticParent, occupied, state.cursor, count)
             if start == nil then error(EXHAUSTED, 2) end
 
             local created = {}
@@ -76,6 +77,7 @@ function CategoryGroups.withBatch(parent, callback)
                     error("PrettyUI: reserved category ID became occupied", 2)
                 end
                 local component = nativeType.new(actualParent, categoryID, dynamicID)
+                Lifetime.register(component, nil, actualParent)
                 Components.setPolicy(component, "auto")
                 created[#created + 1] = component
                 return component
@@ -84,9 +86,7 @@ function CategoryGroups.withBatch(parent, callback)
             Components.release(token)
             if not built or #created ~= count then
                 for index = #created, 1, -1 do
-                    if created[index].Destroy then
-                        pcall(created[index].Destroy, created[index])
-                    end
+                    pcall(Components.destroy, created[index])
                 end
                 -- The caller may catch this builder error and continue the
                 -- batch. Discard reservations observed by managed allocation
@@ -96,7 +96,9 @@ function CategoryGroups.withBatch(parent, callback)
                 if not built then error(value, 0) end
                 error("PrettyUI: category group created fewer components than reserved", 2)
             end
-            for step = 0, count - 1 do occupied[start + step] = true end
+            for step = 0, count - 1 do
+                occupied[start + step] = true
+            end
             state.cursor = (start + count) % CAPACITY
             return value
         end

@@ -1,23 +1,64 @@
+local WorldMap = require("src/core/world_map")
+local Lifetime = require("src/core/component_lifetime")
 local Components = {}
+
+Components.subscribe = Lifetime.subscribe
+Components.unsubscribe = Lifetime.unsubscribe
+Components.setLifetimeCleanup = Lifetime.setCleanup
+Components.tryCleanup = Lifetime.tryCleanup
+
+function Components.destroy(component, interfaceID)
+    return Lifetime.destroy(component, interfaceID, WorldMap.untrack)
+end
+
+-- Different Lua handles can refer to the same native component.
+function Components.sameComponent(first, second)
+    if first == second then return true end
+    return first ~= nil
+        and second ~= nil
+        and type(first.interfaceID) == "number"
+        and type(first.staticID) == "number"
+        and first.interfaceID == second.interfaceID
+        and first.staticID == second.staticID
+        and first.categoryID == second.categoryID
+        and first.dynamicID == second.dynamicID
+end
+
+local sameComponent = Components.sameComponent
 
 local IDS_PER_CATEGORY = 235
 local LAST_CATEGORY = 234
 local CAPACITY = LAST_CATEGORY * IDS_PER_CATEGORY
-local EXHAUSTED = "PrettyUI: this UI has reached its control limit. Show fewer controls at once, split long lists into pages, or reuse existing controls."
-local INHERITED_EXHAUSTED = 'PrettyUI: this container has reached its control limit. Set categoryID = "auto" on your root UI, or show fewer controls at once.'
-local RESERVED_INHERITED = 'PrettyUI: a control group is still being built. Create additional controls with PrettyUI.NewComponent(..., { categoryID = "auto" }) to avoid conflicts.'
-local CONTENT_PARENT_ERROR = "PrettyUI: this parent cannot host a content container. Use window.content, view.content, or a UI layer supplied by the client as its parent."
+local EXHAUSTED =
+    "PrettyUI: this UI has reached its control limit. Show fewer controls at once, split long lists into pages, or reuse existing controls."
+local INHERITED_EXHAUSTED =
+    'PrettyUI: this container has reached its control limit. Set categoryID = "auto" on your root UI, or show fewer controls at once.'
+local RESERVED_INHERITED =
+    'PrettyUI: a control group is still being built. Create additional controls with PrettyUI.NewComponent(..., { categoryID = "auto" }) to avoid conflicts.'
+local CONTENT_PARENT_ERROR =
+    "PrettyUI: this parent cannot host a content container. Use window.content, view.content, or a UI layer supplied by the client as its parent."
 local UNLOADED = "PrettyUI: the parent UI is no longer available. Recreate your controls when it is available again."
-local UNVERIFIABLE = "PrettyUI: cannot check for existing controls in this parent. Use window.content, view.content, or a UI layer supplied by the client."
-local LEGACY_NOTICE = 'PrettyUI: legacy category allocation will be deprecated in v2. Add { categoryID = "auto" } to your root UI options to enable automatic category management'
+local UNVERIFIABLE =
+    "PrettyUI: cannot check for existing controls in this parent. Use window.content, view.content, or a UI layer supplied by the client."
+local LEGACY_NOTICE =
+    'PrettyUI: legacy category allocation will be deprecated in v2. Add { categoryID = "auto" } to your root UI options to enable automatic category management'
 local states = setmetatable({}, { __mode = "k" })
 local policies = setmetatable({}, { __mode = "k" })
 local knownHosts = setmetatable({}, { __mode = "k" })
 local warned = false
+
+local function visitKey(component)
+    local categoryID, dynamicID = component.categoryID, component.dynamicID
+    if type(categoryID) == "number" and type(dynamicID) == "number" then
+        return categoryID * 4096 + dynamicID
+    end
+    return component
+end
+
 local function staticParentOf(parent)
     local host = knownHosts[parent]
     if host then return host end
-    host = parent.parentStatic or parent
+    host = parent.categoryID == -1 and parent or parent.parentStatic or parent
     knownHosts[parent] = host
     return host
 end
@@ -42,8 +83,14 @@ end
 function Components.setPolicy(component, policy)
     assert(policy == "auto" or policy == "legacy", "invalid component allocation policy")
     policies[component] = policy
-    knownHosts[component] = component.parentStatic or component
+    knownHosts[component] = staticParentOf(component)
     return component
+end
+
+-- Visibility writes preserve the caller's intent while the world map occludes
+-- top-level PrettyUI roots. Nested/native components are written normally.
+function Components.setHidden(component, hidden)
+    WorldMap.setHidden(component, hidden)
 end
 
 local function pairAt(index)
@@ -51,8 +98,14 @@ local function pairAt(index)
 end
 
 local function slotOf(categoryID, dynamicID)
-    if categoryID and categoryID >= 1 and categoryID <= LAST_CATEGORY and
-        dynamicID and dynamicID >= 0 and dynamicID < IDS_PER_CATEGORY then
+    if
+        categoryID
+        and categoryID >= 1
+        and categoryID <= LAST_CATEGORY
+        and dynamicID
+        and dynamicID >= 0
+        and dynamicID < IDS_PER_CATEGORY
+    then
         return (categoryID - 1) * IDS_PER_CATEGORY + dynamicID
     end
     return nil
@@ -63,10 +116,11 @@ end
 function Components.occupiedIDs(staticParent)
     local occupied, visited = {}, {}
     local function visit(collection)
-        if visited[collection] or collection.IterateDynamicComponents == nil then return end
-        visited[collection] = true
+        local key = visitKey(collection)
+        if visited[key] or collection.IterateDynamicComponents == nil then return end
+        visited[key] = true
         collection:IterateDynamicComponents(function(child)
-            if child.parentStatic == staticParent then
+            if sameComponent(child.parentStatic, staticParent) then
                 local slot = slotOf(child.categoryID, child.dynamicID)
                 if slot then occupied[slot] = true end
                 visit(child)
@@ -84,8 +138,11 @@ local function stateFor(staticParent)
         -- Cache numeric IDs while the host is loaded; never query an unloaded
         -- component handle merely to discover its interface namespace.
         state = {
-            cursor = 0, owned = {}, occupied = nil, reserved = {},
-            interfaceID = staticParent.interfaceID, staticID = staticParent.staticID,
+            cursor = 0,
+            occupied = nil,
+            reserved = {},
+            interfaceID = staticParent.interfaceID,
+            staticID = staticParent.staticID,
         }
         states[staticParent] = state
         knownHosts[staticParent] = staticParent
@@ -95,8 +152,12 @@ end
 
 local function loadedInterface(state)
     local interfaces = ui and ui.Interfaces
-    if state.interfaceID ~= nil and interfaces and interfaces.GetInterface and
-        interfaces:GetInterface(state.interfaceID) == nil then
+    if
+        state.interfaceID ~= nil
+        and interfaces
+        and interfaces.GetInterface
+        and interfaces:GetInterface(state.interfaceID) == nil
+    then
         error(UNLOADED, 3)
     end
     return interfaces
@@ -106,29 +167,39 @@ end
 -- parent. Otherwise a nil candidate could conceal nested native components.
 local function nativeOccupant(staticParent, state, parent, categoryID, dynamicID)
     local interfaces = loadedInterface(state)
-    if state.fullLookup ~= false and interfaces and interfaces.GetComponent and
-        interfaces.GetInterface and type(state.interfaceID) == "number" and
-        type(state.staticID) == "number" then
-        if parent ~= staticParent and parent.parentStatic == staticParent and
-            type(parent.categoryID) == "number" and parent.categoryID >= 0 and
-            type(parent.dynamicID) == "number" and parent.dynamicID >= 0 then
-            local resolved = interfaces:GetComponent(state.interfaceID, state.staticID,
-                parent.categoryID, parent.dynamicID)
-            if resolved ~= parent then state.fullLookup = false end
+    if
+        state.fullLookup ~= false
+        and interfaces
+        and interfaces.GetComponent
+        and interfaces.GetInterface
+        and type(state.interfaceID) == "number"
+        and type(state.staticID) == "number"
+    then
+        if
+            parent ~= staticParent
+            and sameComponent(parent.parentStatic, staticParent)
+            and type(parent.categoryID) == "number"
+            and parent.categoryID >= 0
+            and type(parent.dynamicID) == "number"
+            and parent.dynamicID >= 0
+        then
+            local resolved =
+                interfaces:GetComponent(state.interfaceID, state.staticID, parent.categoryID, parent.dynamicID)
+            if not sameComponent(resolved, parent) then state.fullLookup = false end
         end
         if state.fullLookup ~= false then
-            return interfaces:GetComponent(state.interfaceID, state.staticID,
-                categoryID, dynamicID) ~= nil
+            return interfaces:GetComponent(state.interfaceID, state.staticID, categoryID, dynamicID) ~= nil
         end
     end
     if staticParent.IterateDynamicComponents == nil then error(UNVERIFIABLE, 3) end
     local visited, found = {}, false
     local function visit(collection)
-        if found or visited[collection] then return end
-        if collection.IterateDynamicComponents == nil then error(UNVERIFIABLE, 3) end
-        visited[collection] = true
+        if found or collection.IterateDynamicComponents == nil then return end
+        local key = visitKey(collection)
+        if visited[key] then return end
+        visited[key] = true
         collection:IterateDynamicComponents(function(child)
-            if child.parentStatic == staticParent then
+            if sameComponent(child.parentStatic, staticParent) then
                 if child.categoryID == categoryID and child.dynamicID == dynamicID then
                     found = true
                     return true
@@ -160,8 +231,13 @@ function Components.reserve(parent, categoryID, firstID, count)
     local state = stateFor(staticParent)
     for dynamicID = firstID, firstID + count - 1 do
         local slot = slotOf(categoryID, dynamicID)
-        if not slot or (state.occupied and state.occupied[slot]) or
-            Components.isOccupied(parent, categoryID, dynamicID) then return nil end
+        if
+            not slot
+            or (state.occupied and state.occupied[slot])
+            or Components.isOccupied(parent, categoryID, dynamicID)
+        then
+            return nil
+        end
     end
     local reservation = { state = state, slots = {} }
     for dynamicID = firstID, firstID + count - 1 do
@@ -188,16 +264,27 @@ local function inheritedPreflight(parent, staticParent, state)
     else
         categoryID = parent.categoryID
         local dynamicID = parent.dynamicID
-        if type(categoryID) ~= "number" or categoryID % 1 ~= 0 or categoryID < 0 or
-            categoryID > LAST_CATEGORY or type(dynamicID) ~= "number" or
-            dynamicID % 1 ~= 0 or dynamicID < 0 or
-            dynamicID > (categoryID == 0 and 4095 or 234) then
+        if
+            type(categoryID) ~= "number"
+            or categoryID % 1 ~= 0
+            or categoryID < 0
+            or categoryID > LAST_CATEGORY
+            or type(dynamicID) ~= "number"
+            or dynamicID % 1 ~= 0
+            or dynamicID < 0
+            or dynamicID > (categoryID == 0 and 4095 or 234)
+        then
             error(INHERITED_EXHAUSTED, 3)
         end
         start = dynamicID + 1
     end
     local limit = categoryID == 0 and 4095 or 234
     if start > limit then error(INHERITED_EXHAUSTED, 3) end
+    -- An empty final slot proves native ID generation can stay in bounds.
+    -- Only reservations require finding the exact first free ID ourselves.
+    if next(state.reserved) == nil and not nativeOccupant(staticParent, state, parent, categoryID, limit) then
+        return
+    end
     for dynamicID = start, limit do
         if not nativeOccupant(staticParent, state, parent, categoryID, dynamicID) then
             if reservedAt(state, categoryID, dynamicID) then
@@ -209,10 +296,11 @@ local function inheritedPreflight(parent, staticParent, state)
     error(INHERITED_EXHAUSTED, 3)
 end
 
-local function register(component, staticParent, state, policy)
+local function register(component, parent, staticParent, state, policy)
+    local scope = Lifetime.register(component, WorldMap.untrack, parent)
     Components.setPolicy(component, policy)
     knownHosts[component] = staticParent
-    local slot = slotOf(component.categoryID, component.dynamicID)
+    local slot = slotOf(scope.categoryID, scope.dynamicID)
     if slot and state.occupied then state.occupied[slot] = true end
     if state.batch then
         local created = state.batch
@@ -224,6 +312,15 @@ local function register(component, staticParent, state, policy)
         -- Passing it directly to C pcall leaves no caller environment.
         pcall(function() log(LEGACY_NOTICE) end)
     end
+    local ancestor, nested = scope.parent, false
+    while ancestor do
+        if ancestor.owned then
+            nested = true
+            break
+        end
+        ancestor = ancestor.parent
+    end
+    if not nested then WorldMap.track(component) end
     return component
 end
 
@@ -258,7 +355,7 @@ function Components.withBatch(parent, callback)
         state.occupied = nil
         for index = #created, 1, -1 do
             local component = created[index]
-            if component.Destroy then pcall(component.Destroy, component) end
+            pcall(Components.destroy, component, state.interfaceID)
         end
         error(result, 0)
     end
@@ -269,8 +366,7 @@ function Components.checkContentParent(parent, options)
     local staticParent = staticParentOf(parent)
     loadedInterface(stateFor(staticParent))
     local policy = Components.policyOf(parent, options)
-    if policy == "auto" and parent ~= staticParent and
-        parent.categoryID ~= -1 and parent.categoryID ~= 0 then
+    if policy == "auto" and parent ~= staticParent and parent.categoryID ~= -1 and parent.categoryID ~= 0 then
         error(CONTENT_PARENT_ERROR, 2)
     end
     return policy
@@ -282,7 +378,20 @@ function Components.newContent(parent, options)
     local staticParent = staticParentOf(parent)
     local state = stateFor(staticParent)
     inheritedPreflight(parent, staticParent, state)
-    return register(ui.Layer.new(parent), staticParent, state, policy)
+    return register(ui.Layer.new(parent), parent, staticParent, state, policy)
+end
+
+local function claimAutoSlot(nativeType, parent, staticParent, state, policy, occupied, slot)
+    local categoryID, dynamicID = pairAt(slot)
+    if Components.isOccupied(parent, categoryID, dynamicID) then
+        if occupied then occupied[slot] = true end
+        return nil
+    end
+    local component = nativeType.new(parent, categoryID, dynamicID)
+    register(component, parent, staticParent, state, policy)
+    state.cursor = (slot + 1) % CAPACITY
+    if state.cursor == 0 then state.occupied = nil end
+    return component
 end
 
 function Components.new(nativeType, parent, options)
@@ -294,7 +403,7 @@ function Components.new(nativeType, parent, options)
     -- opted-in auto root. Save its policy for managed descendants.
     if parent == staticParent or parent.categoryID == -1 or policy == "legacy" then
         inheritedPreflight(parent, staticParent, state)
-        return register(nativeType.new(parent), staticParent, state, policy)
+        return register(nativeType.new(parent), parent, staticParent, state, policy)
     end
 
     local occupied = state.occupied
@@ -306,26 +415,11 @@ function Components.new(nativeType, parent, options)
     for attempt = 1, cached and 2 or 1 do
         for offset = 0, CAPACITY - 1 do
             local slot = (state.cursor + offset) % CAPACITY
-            local categoryID, dynamicID = pairAt(slot)
-            local owned = state.owned[slot]
-            if owned ~= nil and owned.destroyed then
-                state.owned[slot] = nil
-                owned = nil
+            local component
+            if not (occupied and occupied[slot]) then
+                component = claimAutoSlot(nativeType, parent, staticParent, state, policy, occupied, slot)
             end
-            if not (occupied and occupied[slot]) and owned == nil then
-                if Components.isOccupied(parent, categoryID, dynamicID) then
-                    if occupied then occupied[slot] = true end
-                else
-                    local component = nativeType.new(parent, categoryID, dynamicID)
-                    if not occupied then state.owned[slot] = component end
-                    register(component, staticParent, state, policy)
-                    state.cursor = (slot + 1) % CAPACITY
-                    if state.cursor == 0 then
-                        state.occupied = nil
-                    end
-                    return component
-                end
-            end
+            if component then return component end
         end
         -- Reclaim slots freed since the last snapshot, without discarding live
         -- category-group reservations.

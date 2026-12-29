@@ -17,8 +17,15 @@ local TEXT_COLOUR = 0xFFFFFFFF
 local DISABLED_TEXT_COLOUR = 0x777777FF
 
 local PIECES = {
-    "topRight", "topLeft", "top", "left", "centre", "right",
-    "bottomLeft", "bottom", "bottomRight",
+    "topRight",
+    "topLeft",
+    "top",
+    "left",
+    "centre",
+    "right",
+    "bottomLeft",
+    "bottom",
+    "bottomRight",
 }
 
 local function validateContent(content)
@@ -30,9 +37,11 @@ local function validateContent(content)
 end
 
 local function measureText(text)
-    local succeeded, width = pcall(function()
-        return config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(text, false)
-    end)
+    local succeeded, width = pcall(
+        function()
+            return config.Font.MUSEO_SANS_15PT_REGULAR:GetStringWidth(text, false)
+        end
+    )
     return succeeded and width or #text * 7
 end
 
@@ -77,15 +86,17 @@ function SimpleButton.new(parent, content, action, options)
 
     self.interfaceID = parent.interfaceID
     self.root = Components.new(ui.Layer, parent, options)
+    Tooltip.own(self, self.root, parent)
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(width, height)
     Wheel.bind(self.root, options)
 
     self.parts = {}
     for _, name in ipairs(PIECES) do
-        self.parts[name] = backgroundSprite(self.root,
-            name == "top" or name == "left" or name == "centre" or
-            name == "right" or name == "bottom")
+        self.parts[name] = backgroundSprite(
+            self.root,
+            name == "top" or name == "left" or name == "centre" or name == "right" or name == "bottom"
+        )
     end
 
     self.parts.topLeft:SetSize(TILE_SIZE, TILE_SIZE)
@@ -116,10 +127,7 @@ function SimpleButton.new(parent, content, action, options)
         local iconHeight = math.max(1, math.floor(requestedHeight * scale))
         self.content = Components.new(ui.Sprite, self.root)
         self.content:SetSize(iconWidth, iconHeight)
-        self.content:SetPos(
-            math.floor((width - iconWidth) / 2),
-            math.floor((height - iconHeight) / 2)
-        )
+        self.content:SetPos(math.floor((width - iconWidth) / 2), math.floor((height - iconHeight) / 2))
         self.content.spriteID = content
     else
         self.content = Components.new(ui.Text, self.root)
@@ -135,19 +143,19 @@ function SimpleButton.new(parent, content, action, options)
     end
     self.content.clickthrough = true
 
-    self.root:Subscribe(ui.Hook.ONMOUSEOVER, function()
+    Components.subscribe(self.root, ui.Hook.ONMOUSEOVER, "prettyui_control", function()
         if self.disabled then return false end
         self.hovered = true
         self:_UpdateState()
         return true
     end)
-    self.root:Subscribe(ui.Hook.ONMOUSELEAVE, function()
+    Components.subscribe(self.root, ui.Hook.ONMOUSELEAVE, "prettyui_control", function()
         self.hovered = false
         self.pressed = false
         self:_UpdateState()
         return true
     end)
-    self.root:Subscribe(ui.Hook.ONCLICK, function()
+    Components.subscribe(self.root, ui.Hook.ONCLICK, "prettyui_control", function()
         if self.disabled then return false end
         self.pressed = true
         if self.toggleable then self.active = not self.active end
@@ -155,7 +163,7 @@ function SimpleButton.new(parent, content, action, options)
         if self.action then self.action(self, self.active) end
         return false
     end)
-    self.root:Subscribe(ui.Hook.ONRELEASE, function()
+    Components.subscribe(self.root, ui.Hook.ONRELEASE, "prettyui_control", function()
         self.pressed = false
         self:_UpdateState()
         return false
@@ -182,7 +190,9 @@ function SimpleButton:_UpdateState()
     if self.contentType == "string" then
         self.content.rgba = self.disabled and self.disabledTextColour or self.textColour
     end
-    for _, name in ipairs(PIECES) do self.parts[name].spriteID = sprites[name] end
+    for _, name in ipairs(PIECES) do
+        self.parts[name].spriteID = sprites[name]
+    end
 end
 
 function SimpleButton:SetDisabled(disabled)
@@ -207,9 +217,10 @@ function SimpleButton:SetTooltip(value)
 end
 
 function SimpleButton:Destroy()
+    Tooltip.releaseOwner(self)
     Tooltip.unbind(self)
     if self.root then
-        if ui.Interfaces:GetInterface(self.interfaceID) ~= nil then self.root:Destroy() end
+        Components.destroy(self.root, self.interfaceID)
         self.root = nil
         self.content = nil
         self.parts = nil

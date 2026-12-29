@@ -11,6 +11,10 @@ local PrettyMiniMenu = require("src/minimenu")
 local OverheadBar = require("src/overhead_bar")
 local CategoryGroups = require("src/core/category_groups")
 local Components = require("src/core/components")
+local NisNative = require("src/nis/native")
+local WorldMap = require("src/core/world_map")
+local NativeInterfaceSettings = require("src/core/native_interface_settings")
+local Settings = require("src/settings")
 
 local resources = Plugin.resources
 TextField.SetDefaultSprite(resources and (resources.input_default or resources["input_default.png"]))
@@ -35,10 +39,12 @@ local PrettyUI = {
     Histogram = Histogram,
     TimeGraph = TimeGraph,
     ItemSlot = require("src/item_slot"),
+    IsClassicUI = NativeInterfaceSettings.isClassicUI,
     ItemGrid = require("src/item_grid"),
     KeybindField = KeybindField,
     List = require("src/list"),
     MiniMenu = PrettyMiniMenu,
+    NisPanel = require("src/nis_panel"),
     Panel = require("src/panel"),
     OverheadBar = OverheadBar,
     Sprites = require("src/core/sprites"),
@@ -50,6 +56,7 @@ local PrettyUI = {
     SpriteButton = require("src/sprite_button"),
     Spinner = require("src/spinner"),
     Tabs = require("src/tabs"),
+    Table = require("src/table"),
     Text = require("src/text"),
     TextField = TextField,
     Tooltip = require("src/tooltip"),
@@ -58,11 +65,17 @@ local PrettyUI = {
     BuffBar = BuffBar,
 }
 
-PrettyUI.version = "1.3.1"
+PrettyUI.version = "1.4.0"
 
 PrettyMiniMenu.Start()
+Settings.load()
+Event.SettingsLayerReady.Subscribe("prettyui_settings", Settings.mount)
+WorldMap.start(true)
 
 function PluginShutdown()
+    Event.SettingsLayerReady.Unsubscribe("prettyui_settings")
+    Settings.unmount()
+    NisNative.shutdown()
     KeybindField.Shutdown()
     PrettyMiniMenu.Shutdown()
     Dialog.Shutdown()
@@ -71,6 +84,7 @@ function PluginShutdown()
     BarChart.Shutdown()
     Histogram.Shutdown()
     OverheadBar.Shutdown()
+    WorldMap.shutdown()
 end
 
 return PrettyUI

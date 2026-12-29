@@ -1,4 +1,5 @@
 local Components = require("src/core/components")
+local Lifetime = require("src/core/component_lifetime")
 local Data = require("src/core/chart_data")
 local Tooltip = require("src/tooltip")
 local Wheel = require("src/core/wheel")
@@ -11,6 +12,10 @@ local BAR_RGBA = 0xC49946FF
 local instances = {}
 local nextID = 0
 local HOVER_HOOK = "prettyui_chart_hover"
+
+local function nativeAvailable(component)
+    return component ~= nil and Lifetime.available(Lifetime.scope(component)) ~= nil
+end
 
 local function dimension(value, fallback)
     if value == nil then return fallback end
@@ -75,25 +80,13 @@ function Renderer.getSize(options)
     return dimension(options.width, DEFAULT_WIDTH), dimension(options.height, DEFAULT_HEIGHT)
 end
 
-function Renderer.init(self, parent, options)
-    local width, height = Renderer.getSize(options)
-    assert(options.label == nil or type(options.label) == "string", "chart label must be a string")
-    Data.colour(options.rgba)
-    for _, key in ipairs({ "x", "y", "xAnchor", "yAnchor", "widthAnchor", "heightAnchor" }) do
-        assert(options[key] == nil or Data.finite(options[key]), "chart positions and anchors must be finite numbers")
-    end
-    assert(options._onScrollWheel == nil or type(options._onScrollWheel) == "function",
-        "chart scroll handler must be a function")
-    self.label = options.label or ""
-    self.barRGBA = options.rgba
-    self.widthAnchor, self.heightAnchor = options.widthAnchor or 0, options.heightAnchor or 0
-    self.bars, self.edges = {}, {}
-    self.dirty = true
+local function build(self, parent, options, width, height)
     self.root = Components.new(ui.Layer, parent, options)
     self.interfaceID = self.root.interfaceID
+    Tooltip.own(self, self.root, parent)
     self.root:SetPos(options.x or 0, options.y or 0, options.xAnchor or 0, options.yAnchor or 0)
     self.root:SetSize(width, height, self.widthAnchor, self.heightAnchor)
-    self.root.hidden = options.visible == false
+    Components.setHidden(self.root, options.visible == false)
     self.root.clickthrough = false
     Wheel.bind(self.root, options)
     self.background = rectangle(self.root, 0x2E2825FF)
@@ -115,30 +108,40 @@ function Renderer.init(self, parent, options)
     self.baseline = rectangle(self.plot, 0xBBA06DFF)
     -- A sibling overlay stays above dynamically created bars in the plot layer.
     self.highlight = rectangle(self.body, 0xF2C66D33)
-    self.highlight.hidden = true
-    self.axisLabels = { label(self.body),
-        label(self.body, self.orientation == "horizontal" and ui.AlignMode.BOTTOMRIGHT or ui.AlignMode.TOPLEFT) }
+    Components.setHidden(self.highlight, true)
+    self.axisLabels = {
+        label(self.body),
+        label(self.body, self.orientation == "horizontal" and ui.AlignMode.BOTTOMRIGHT or ui.AlignMode.TOPLEFT),
+    }
     if self.kind == "histogram" then
         self.rangeLabels = { label(self.body), label(self.body, ui.AlignMode.BOTTOMRIGHT) }
     end
     self.empty = label(self.plot, ui.AlignMode.CENTRE)
     self.empty.content = self.kind == "histogram" and "No samples" or "No data"
     local parentContext = Tooltip.getContext(parent)
-    self.tooltipContext = Tooltip.registerContext(self.root, parentContext and parentContext.parent or parent, function(target)
-        local x, y
-        if parentContext then x, y = parentContext.position(self.root)
-        else x, y = self.root.x, self.root.y end
-        return x + target.x, y + target.y
-    end, parentContext)
+    self.tooltipContext = Tooltip.registerContext(
+        self.root,
+        parentContext and parentContext.parent or parent,
+        function(target)
+            local x, y
+            if parentContext then
+                x, y = parentContext.position(self.root)
+            else
+                x, y = self.root.x, self.root.y
+            end
+            return x + target.x, y + target.y
+        end,
+        parentContext
+    )
     local function hover(_, x, y)
-        if self.root == nil then return true end
+        if not nativeAvailable(self.root) or not nativeAvailable(self.plot) then return true end
         self.hoverX, self.hoverY = x, y
         self:_RenderHover()
         return true
     end
-    self.plot:Subscribe(ui.Hook.ONMOUSEOVER, HOVER_HOOK, hover)
-    self.plot:Subscribe(ui.Hook.ONMOUSEREPEAT, HOVER_HOOK, hover)
-    self.plot:Subscribe(ui.Hook.ONMOUSELEAVE, HOVER_HOOK, function()
+    Components.subscribe(self.plot, ui.Hook.ONMOUSEOVER, HOVER_HOOK, hover)
+    Components.subscribe(self.plot, ui.Hook.ONMOUSEREPEAT, HOVER_HOOK, hover)
+    Components.subscribe(self.plot, ui.Hook.ONMOUSELEAVE, HOVER_HOOK, function()
         self:_ClearHover()
         return true
     end)
@@ -151,14 +154,35 @@ function Renderer.init(self, parent, options)
         if self.root ~= nil then self:_Render() end
     end)
     self:_Render()
+end
+
+function Renderer.init(self, parent, options)
+    local width, height = Renderer.getSize(options)
+    assert(options.label == nil or type(options.label) == "string", "chart label must be a string")
+    Data.colour(options.rgba)
+    for _, key in ipairs({ "x", "y", "xAnchor", "yAnchor", "widthAnchor", "heightAnchor" }) do
+        assert(options[key] == nil or Data.finite(options[key]), "chart positions and anchors must be finite numbers")
+    end
+    assert(
+        options._onScrollWheel == nil or type(options._onScrollWheel) == "function",
+        "chart scroll handler must be a function"
+    )
+    self.label = options.label or ""
+    self.barRGBA = options.rgba
+    self.widthAnchor, self.heightAnchor = options.widthAnchor or 0, options.heightAnchor or 0
+    self.bars, self.edges = {}, {}
+    self.dirty = true
+    local ok, err = pcall(build, self, parent, options, width, height)
+    if not ok then
+        pcall(self.Destroy, self)
+        error(err, 0)
+    end
     return self
 end
 
 function Renderer:_ClearHover()
     self.hoverX, self.hoverY = nil, nil
-    if self.highlight and ui.Interfaces:GetInterface(self.interfaceID) ~= nil then
-        self.highlight.hidden = true
-    end
+    if nativeAvailable(self.highlight) then Components.setHidden(self.highlight, true) end
     if self.tooltip then self.tooltip:Hide() end
 end
 
@@ -201,7 +225,10 @@ function Renderer:_Layout(width, height)
 end
 
 function Renderer:_RenderHover()
-    if self.root == nil then return end
+    if not nativeAvailable(self.root) or not nativeAvailable(self.plot) or not nativeAvailable(self.highlight) then
+        self:_ClearHover()
+        return
+    end
     local x, y = self.hoverX, self.hoverY
     local pw, ph = self.plotWidth or 0, self.plotHeight or 0
     if self.root.hidden or self.root.visibleGlobal == false or x == nil or pw <= 0 or ph <= 0 then
@@ -228,14 +255,17 @@ function Renderer:_RenderHover()
         end
     end
     local row = slot and self.rows[slot]
-    self.highlight.hidden = row == nil
+    Components.setHidden(self.highlight, row == nil)
     if row == nil then
         if self.tooltip then self.tooltip:Hide() end
         return
     end
     local start, finish = self.edges[slot], self.edges[slot + 1]
-    if horizontal then place(self.highlight, self.plotX, self.plotY + start, pw, finish - start)
-    else place(self.highlight, self.plotX + start, self.plotY, finish - start, ph) end
+    if horizontal then
+        place(self.highlight, self.plotX, self.plotY + start, pw, finish - start)
+    else
+        place(self.highlight, self.plotX + start, self.plotY, finish - start, ph)
+    end
     if not self.tooltip then
         self.tooltip = Tooltip.attach(self.plot, self.root, "", {
             onMouseOver = function() self:_RenderHover() end,
@@ -244,8 +274,12 @@ function Renderer:_RenderHover()
     end
     local text
     if self.kind == "histogram" then
-        text = "[" .. string.format("%.14g", row.lower) .. ", " .. string.format("%.14g", row.upper)
-            .. ")<br>Count: " .. string.format("%.0f", row.count)
+        text = "["
+            .. string.format("%.14g", row.lower)
+            .. ", "
+            .. string.format("%.14g", row.upper)
+            .. ")<br>Count: "
+            .. string.format("%.0f", row.count)
     else
         text = nativeText(row.label) .. "<br>" .. string.format("%.14g", row.value)
     end
@@ -259,18 +293,7 @@ function Renderer:_RenderHover()
     self.tooltip:Show()
 end
 
-function Renderer:_Render()
-    if self.root.hidden or self.root.visibleGlobal == false then
-        self:_ClearHover()
-        return
-    end
-    local width, height = math.max(0, self.root.width), math.max(0, self.root.height)
-    if self.width ~= width or self.height ~= height then self:_Layout(width, height)
-    elseif not self.dirty then return end
-    self.dirty = false
-    local rows, count = self.rows, #self.rows
-    local histogram = self.kind == "histogram"
-    local horizontal = self.orientation == "horizontal"
+local function valueRange(rows, histogram)
     local minimum, maximum = 0, 0
     for _, row in ipairs(rows) do
         local value = histogram and row.count or row.value
@@ -280,31 +303,42 @@ function Renderer:_Render()
     if scale == 0 then scale = 1 end
     local low, high = minimum / scale, maximum / scale
     if low == high then high = 1 end
-    local span = high - low
+    return minimum, maximum, scale, low, high - low
+end
+
+local function coordinate(value, scale, low, span, valueExtent, horizontal)
+    local unit = (value / scale - low) / span
+    return math.floor((horizontal and unit or 1 - unit) * valueExtent + 0.5)
+end
+
+local function renderAxes(self, count, histogram, horizontal, minimum, maximum, zero, valueExtent)
     local pw, ph = self.plotWidth, self.plotHeight
-    local valueExtent = math.max(0, (horizontal and pw or ph) - 1)
-    local function coordinate(value)
-        local unit = (value / scale - low) / span
-        return math.floor((horizontal and unit or 1 - unit) * valueExtent + 0.5)
+    if horizontal then
+        place(self.baseline, zero, 0, math.min(1, pw), ph)
+    else
+        place(self.baseline, 0, zero, pw, math.min(1, ph))
     end
-    local zero = coordinate(0)
-    if horizontal then place(self.baseline, zero, 0, math.min(1, pw), ph)
-    else place(self.baseline, 0, zero, pw, math.min(1, ph)) end
     for index = 1, 2 do
         local edge = (index - 1) * valueExtent
-        if horizontal then place(self.grid[index], edge, 0, math.min(1, pw), ph)
-        else place(self.grid[index], 0, edge, pw, math.min(1, ph)) end
+        if horizontal then
+            place(self.grid[index], edge, 0, math.min(1, pw), ph)
+        else
+            place(self.grid[index], 0, edge, pw, math.min(1, ph))
+        end
         local value = ((horizontal and index == 1) or (not horizontal and index == 2)) and minimum or maximum
         setText(self.axisLabels[index], compact(value))
-        self.axisLabels[index].hidden = count == 0
-        if self.rangeLabels then self.rangeLabels[index].hidden = count == 0 end
+        Components.setHidden(self.axisLabels[index], count == 0)
+        if self.rangeLabels then Components.setHidden(self.rangeLabels[index], count == 0) end
     end
     if histogram and count > 0 then
-        setText(self.rangeLabels[1], compact(rows[1].lower))
-        setText(self.rangeLabels[2], compact(rows[count].upper))
+        setText(self.rangeLabels[1], compact(self.rows[1].lower))
+        setText(self.rangeLabels[2], compact(self.rows[count].upper))
     end
-    self.empty.hidden = count > 0 and (not histogram or self.sampleCount > 0)
-    local categoryExtent = horizontal and ph or pw
+    Components.setHidden(self.empty, count > 0 and (not histogram or self.sampleCount > 0))
+end
+
+local function renderEdges(self, rows, count, histogram, horizontal)
+    local categoryExtent = horizontal and self.plotHeight or self.plotWidth
     for index = 1, count + 1 do
         local unit
         if histogram and count > 0 then
@@ -315,6 +349,10 @@ function Renderer:_Render()
         end
         self.edges[index] = math.floor(unit * categoryExtent + 0.5)
     end
+end
+
+local function renderBars(self, rows, histogram, horizontal, zero, scale, low, span, valueExtent)
+    local pw, ph = self.plotWidth, self.plotHeight
     for index, row in ipairs(rows) do
         local bar = self.bars[index]
         if not bar then
@@ -323,21 +361,60 @@ function Renderer:_Render()
         end
         local start, finish = self.edges[index], self.edges[index + 1]
         local value = histogram and row.count or row.value
-        local endpoint = coordinate(value)
+        local endpoint = coordinate(value, scale, low, span, valueExtent, horizontal)
         local gap = histogram and 0 or clamp(finish - start - 1, 0, 4)
-        bar.hidden = value == 0 or finish <= start or endpoint == zero or pw == 0 or ph == 0
+        Components.setHidden(bar, value == 0 or finish <= start or endpoint == zero or pw == 0 or ph == 0)
         if not bar.hidden then
             if horizontal then
-                place(bar, math.min(zero, endpoint), start + math.floor(gap / 2), math.abs(endpoint - zero), finish - start - gap)
+                place(
+                    bar,
+                    math.min(zero, endpoint),
+                    start + math.floor(gap / 2),
+                    math.abs(endpoint - zero),
+                    finish - start - gap
+                )
             else
-                place(bar, start + math.floor(gap / 2), math.min(zero, endpoint), finish - start - gap, math.abs(endpoint - zero))
+                place(
+                    bar,
+                    start + math.floor(gap / 2),
+                    math.min(zero, endpoint),
+                    finish - start - gap,
+                    math.abs(endpoint - zero)
+                )
             end
             bar.rgba = row.rgba or self.barRGBA or BAR_RGBA
         end
     end
-    for index = count + 1, #self.bars do
-        self.bars[index].hidden = true
+    for index = #rows + 1, #self.bars do
+        Components.setHidden(self.bars[index], true)
     end
+end
+
+function Renderer:_Render()
+    if not nativeAvailable(self.root) or not nativeAvailable(self.plot) then
+        self:_ClearHover()
+        return
+    end
+    if self.root.hidden or self.root.visibleGlobal == false then
+        self:_ClearHover()
+        return
+    end
+    local width, height = math.max(0, self.root.width), math.max(0, self.root.height)
+    if self.width ~= width or self.height ~= height then
+        self:_Layout(width, height)
+    elseif not self.dirty then
+        return
+    end
+    self.dirty = false
+    local rows, count = self.rows, #self.rows
+    local histogram = self.kind == "histogram"
+    local horizontal = self.orientation == "horizontal"
+    local minimum, maximum, scale, low, span = valueRange(rows, histogram)
+    local valueExtent = math.max(0, (horizontal and self.plotWidth or self.plotHeight) - 1)
+    local zero = coordinate(0, scale, low, span, valueExtent, horizontal)
+    renderAxes(self, count, histogram, horizontal, minimum, maximum, zero, valueExtent)
+    renderEdges(self, rows, count, histogram, horizontal)
+    renderBars(self, rows, histogram, horizontal, zero, scale, low, span, valueExtent)
     self.baseline:MoveToFront()
     self.empty:MoveToFront()
     self:_RenderHover()
@@ -350,8 +427,8 @@ function Renderer:_DataChanged()
 end
 
 function Renderer:SetVisible(visible)
-    if self.root == nil then return false end
-    self.root.hidden = visible ~= true
+    if not nativeAvailable(self.root) then return false end
+    Components.setHidden(self.root, visible ~= true)
     self:_ClearHover()
     self.dirty = true
     self:_Render()
@@ -360,7 +437,7 @@ end
 
 -- Dimensions remain offsets against the constructor's size anchors.
 function Renderer:SetSize(width, height)
-    if self.root == nil then return false end
+    if not nativeAvailable(self.root) then return false end
     width, height = Renderer.getSize({ width = width, height = height })
     self.root:SetSize(width, height, self.widthAnchor, self.heightAnchor)
     self:_ClearHover()
@@ -370,23 +447,33 @@ function Renderer:SetSize(width, height)
 end
 
 function Renderer:Destroy()
-    if self.root == nil then return end
-    Event.Logic.Unsubscribe(self.eventID)
-    self:_ClearHover()
-    Tooltip.unregisterContext(self.root)
-    local loaded = ui.Interfaces:GetInterface(self.interfaceID) ~= nil
-    if self.plot and loaded then
-        self.plot:Unsubscribe(ui.Hook.ONMOUSEOVER, HOVER_HOOK)
-        self.plot:Unsubscribe(ui.Hook.ONMOUSEREPEAT, HOVER_HOOK)
-        self.plot:Unsubscribe(ui.Hook.ONMOUSELEAVE, HOVER_HOOK)
-    end
+    if self.root == nil or self._destroying then return end
+    self._destroying = true
+    Tooltip.releaseOwner(self)
     instances[self] = nil
-    if loaded then self.root:Destroy() end
+    local root = self.root
+    local first
+    local function drain(callback, ...)
+        local ok, err = Components.tryCleanup(callback, ...)
+        if not ok and first == nil then first = err end
+    end
+    if self.eventID ~= nil then drain(Event.Logic.Unsubscribe, self.eventID) end
+    drain(self._ClearHover, self)
+    drain(Tooltip.destroyOwned, root)
+    drain(Tooltip.unregisterContext, root)
+    if self.plot then
+        drain(Components.unsubscribe, self.plot, ui.Hook.ONMOUSEOVER, HOVER_HOOK)
+        drain(Components.unsubscribe, self.plot, ui.Hook.ONMOUSEREPEAT, HOVER_HOOK)
+        drain(Components.unsubscribe, self.plot, ui.Hook.ONMOUSELEAVE, HOVER_HOOK)
+    end
+    drain(Components.destroy, root, self.interfaceID)
     self.root, self.body, self.plot = nil, nil, nil
+    self._destroying = nil
     self.background, self.border, self.title, self.plotBackground = nil, nil, nil, nil
     self.grid, self.baseline, self.highlight, self.empty = nil, nil, nil, nil
     self.bars, self.edges, self.axisLabels, self.rangeLabels = nil, nil, nil, nil
     self.tooltip, self.tooltipContext = nil, nil
+    if first ~= nil then error(first, 0) end
 end
 
 function Renderer.shutdown(kind)
